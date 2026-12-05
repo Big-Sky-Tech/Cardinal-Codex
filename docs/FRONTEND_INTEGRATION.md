@@ -210,41 +210,33 @@ void playCard(int cardId) {
 }
 ```
 
-### Pattern 3: Desktop App (Electron / Tauri)
+### Pattern 3: Desktop App (Rust / Tauri)
 
-> **Note:** This example shows actual Rust usage with Tauri, which **works today** since Tauri
-> uses Rust natively. This is the recommended approach for desktop applications.
+The kernel can be embedded directly in a Rust desktop application's backend. The example
+below uses the current public API; adapt actions and returned events to your app's command
+and serialization layer.
 
 ```rust
-// Tauri backend example (this works now!)
-use cardinal_kernel::{GameEngine, load_game_config, CardSource};
-use std::path::PathBuf;
+use cardinal_kernel::{
+    initialize_game, load_game_config, Action, EngineError, GameEngine, GameState,
+};
 
-#[tauri::command]
-fn load_game(pack_path: String) -> Result<GameState, String> {
-    // Load from .ccpack file
-    let source = CardSource::Pack(PathBuf::from(pack_path));
-    let ruleset = load_game_config("rules.toml", Some(vec![source]))
-        .map_err(|e| e.to_string())?;
-    
-    let state = GameState::from_ruleset(&ruleset);
-    Ok(state)
-}
+fn main() -> Result<(), EngineError> {
+    let rules = load_game_config("rules.toml", None)?;
+    let seed = 42;
+    let state = GameState::from_ruleset(&rules);
+    let state = initialize_game(state, &rules, seed);
+    let mut engine = GameEngine::new(rules, seed, state);
 
-#[tauri::command]
-fn apply_action(
-    engine: State<GameEngine>,
-    player_id: u8,
-    action: Action,
-) -> Result<Vec<Event>, String> {
-    let result = engine.apply_action(
-        PlayerId(player_id),
-        action,
-    ).map_err(|e| format!("{:?}", e))?;
-    
-    Ok(result.events)
+    let player = engine.state.turn.priority_player;
+    let result = engine.apply_action(player, Action::PassPriority)?;
+    let _events = result.events; // Forward events to the desktop application's UI.
+    Ok(())
 }
 ```
+
+The kernel types are not currently defined as serialization DTOs. A Tauri command
+should translate between its own serializable request/response types and the kernel API.
 
 ### Pattern 4: AI/Bot Integration
 

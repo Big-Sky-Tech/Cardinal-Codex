@@ -4,6 +4,11 @@ A complete guide to all documentation for the Cardinal game engine project.
 
 ## Main Documentation Files
 
+### 🎮 [FIRST_GAME_GUIDE.md](FIRST_GAME_GUIDE.md)
+**Purpose**: Run and customize the small example game
+**Audience**: New Cardinal users
+**Start here if**: You want to try a game before reading the full configuration guide
+
 ### 📘 README.md
 **Purpose**: Project overview and quick navigation  
 **Audience**: Everyone  

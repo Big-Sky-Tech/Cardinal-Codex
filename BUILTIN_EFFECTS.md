@@ -6,7 +6,11 @@ This document describes all available builtin card effects that can be used in T
 
 Cardinal supports a set of builtin effects that can be specified entirely in TOML using the `effect` and `params` fields. These effects allow game designers to create cards without writing any code.
 
-**Note:** The `draw` effect is not yet fully implemented (returns empty commands). For complex effects or those not yet supported, use Rhai scripting instead (see [SCRIPTING_GUIDE.md](SCRIPTING_GUIDE.md)).
+Draw moves available cards from the top of the controller's deck to their hand.
+Choice-based discard, builtin or scripted pump, and token creation return errors;
+pump lacks a defined duration model. Interactive targeting is not implemented:
+target selection actions return an error, and damage requires an explicit
+player, controller, or unambiguous opponent.
 
 ## Effect Format
 
@@ -21,6 +25,7 @@ trigger = "on_play"
 effect = "damage"
 [cards.abilities.params]
 amount = "2"
+target = "opponent"
 ```
 
 ## Available Effects
@@ -32,12 +37,14 @@ Deal damage to a player (reduces their life).
 
 **Parameters:**
 - `amount` (required): The amount of damage to deal
+- `target` (required): `controller`, `opponent` (only when exactly one opponent exists), or a numeric player ID
 
 **Example:**
 ```toml
 effect = "damage"
 [params]
 amount = "3"
+target = "opponent"
 ```
 
 #### `gain_life`
@@ -88,7 +95,9 @@ player = "0"
 #### `draw`
 Draw cards from the deck.
 
-**Status:** ⚠️ Not yet fully implemented (currently returns empty commands)
+Cards are drawn from `deck@<player>` to `hand@<player>`. Drawing from an empty
+deck moves only the cards available; no empty-deck loss rule is applied.
+Draw effects do not currently enforce `max_hand_size`.
 
 **Parameters:**
 - `amount` (required): The number of cards to draw
@@ -100,6 +109,20 @@ effect = "draw"
 amount = "2"
 ```
 
+#### `mill`
+Move up to `amount` cards from the top of the controller's deck to their
+graveyard. Both player-owned zones must exist.
+
+```toml
+effect = "mill"
+[params]
+amount = "2"
+```
+
+#### `discard`
+Not supported yet: choosing which cards to discard requires a player-choice
+mechanism. The engine returns an error rather than discarding arbitrarily.
+
 ### Card Movement
 
 #### `move_card`
@@ -110,16 +133,24 @@ Move a card from one zone to another.
 - `from_zone` (optional, default: "hand"): The origin zone
 - `to_zone` (optional, default: "field"): The destination zone
 
+Use actual state zone IDs. For player-owned zones these include the player
+suffix (for example `graveyard@0`); the unsuffixed defaults only work for
+shared zones with those exact IDs.
+
 **Example:**
 ```toml
 effect = "move_card"
 [params]
 card = "0"
-from_zone = "graveyard"
-to_zone = "field"
+from_zone = "graveyard@0"
+to_zone = "field@0"
 ```
 
 ### Creature Stat Modification
+
+#### `pump`
+Unsupported: the engine has no duration model for a builtin pump. Attempting to
+resolve this effect returns an error instead of applying an unspecified modifier.
 
 #### `set_stats`
 Set a creature's power and toughness to specific values.
@@ -262,44 +293,32 @@ amount = "1"
 ### Token Creation
 
 #### `create_token`
-Create a token card and place it in a zone.
-
-**Parameters:**
-- `player` (optional, default: controller): The player who owns the token
-- `token_type` (optional, default: "1/1_soldier"): The type of token
-- `zone` (optional, default: "field"): The zone to place the token
-
-**Example:**
-```toml
-effect = "create_token"
-[params]
-player = "0"
-token_type = "1/1_soldier"
-zone = "field"
-```
+Unsupported: token type is not represented in game state. The executor returns
+an error instead of creating a token without its requested type.
 
 ## Complete Card Examples
 
 ### Spell: Lightning Bolt
 ```toml
 [[cards]]
-id = "lightning_bolt"
+id = "1"
 name = "Lightning Bolt"
 card_type = "spell"
 cost = "1"
-description = "Deal 3 damage to any target"
+description = "Deal 3 damage to the opponent"
 
 [[cards.abilities]]
 trigger = "on_play"
 effect = "damage"
 [cards.abilities.params]
 amount = "3"
+target = "opponent"
 ```
 
 ### Creature with ETB Effect
 ```toml
 [[cards]]
-id = "healer_angel"
+id = "2"
 name = "Healer Angel"
 card_type = "creature"
 cost = "3"
@@ -319,7 +338,7 @@ toughness = "2"
 ### Resource Generation
 ```toml
 [[cards]]
-id = "mana_ritual"
+id = "3"
 name = "Mana Ritual"
 card_type = "spell"
 cost = "1"
@@ -341,7 +360,7 @@ amount = "3"
 - Card IDs referenced in parameters should be valid card IDs
 - Parameters marked as "optional" have default values that will be used if omitted
 - Negative amounts are not allowed for resource/counter operations to prevent unintended game states
-- The draw effect is not yet fully implemented
+- Card definitions used by the current runtime registry must have numeric IDs.
 
 ## Scripted Effects
 

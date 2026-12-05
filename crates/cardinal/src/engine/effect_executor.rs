@@ -1,28 +1,32 @@
 use crate::{
     ids::{CardId, PlayerId, ZoneId},
     model::command::{Command, EffectRef},
-    state::gamestate::GameState,
+    state::gamestate::{GameState, ZoneState},
     engine::scripting::{RhaiEngine, ScriptContext},
     error::CardinalError,
 };
+use std::collections::{HashMap, HashSet};
 
 /// Execute an effect and return commands to apply its results
 /// This handles three types of effects:
 /// 1. Builtin effects (damage, draw, gain_life, pump) - parsed from effect string
 /// 2. Data-driven effects - future: loaded from TOML params
 /// 3. Scripted effects - executed via Rhai
+///
+/// Draw effects move available cards without enforcing `max_hand_size`; this
+/// function receives `GameState`, not the `Ruleset` where that limit is defined.
 pub fn execute_effect(
     effect: &EffectRef,
     source: Option<CardId>,
     controller: PlayerId,
-    _state: &GameState,
+    state: &GameState,
     scripting: Option<&RhaiEngine>,
 ) -> Result<Vec<Command>, CardinalError> {
     match effect {
-        EffectRef::Builtin(effect_str) => execute_builtin_effect(effect_str, controller),
+        EffectRef::Builtin(effect_str) => execute_builtin_effect(effect_str, controller, state),
         EffectRef::Scripted(script_name) => {
             if let Some(engine) = scripting {
-                execute_scripted_effect(script_name, source, controller, engine)
+                execute_scripted_effect(script_name, source, controller, state, engine)
             } else {
                 Err(CardinalError(format!("Cannot execute scripted effect '{}': RhaiEngine not available", script_name)))
             }
@@ -35,6 +39,7 @@ fn execute_scripted_effect(
     script_name: &str,
     source: Option<CardId>,
     controller: PlayerId,
+    state: &GameState,
     engine: &RhaiEngine,
 ) -> Result<Vec<Command>, CardinalError> {
     let context = ScriptContext {
@@ -45,10 +50,13 @@ fn execute_scripted_effect(
         phase: None,
     };
     
-    let results = engine.execute_ability(script_name, context)?;
+    let results = engine.execute_ability_with_source(script_name, context, source.map(|card| card.0))?;
     
     // Convert Rhai Dynamic results into Commands
     let mut commands = Vec::new();
+    let mut remaining_decks = HashMap::new();
+    let mut shuffled_decks = HashSet::new();
+    let mut unpredictable_decks = HashSet::new();
     
     for (index, result) in results.into_iter().enumerate() {
         // Each result must be a map with a "type" field
@@ -69,6 +77,30 @@ fn execute_scripted_effect(
                 "Script '{}' result at index {} has non-string 'type' field",
                 script_name, index
             )))?;
+
+        let fields: &[&str] = match effect_type.as_str() {
+            "damage" => &["type", "target", "amount"],
+            "draw" | "mill" | "discard" => &["type", "player", "count"],
+            "gain_life" | "lose_life" | "set_life" => &["type", "player", "amount"],
+            "move_card" => &["type", "card", "from_zone", "to_zone"],
+            "shuffle_zone" => &["type", "player", "zone"],
+            "pump" | "set_stats" => &["type", "card", "power", "toughness"],
+            "modify_stat" => &["type", "card", "stat_name", "delta"],
+            "set_stat" => &["type", "card", "stat_name", "value"],
+            "grant_keyword" | "remove_keyword" => &["type", "card", "keyword"],
+            "gain_resource" | "spend_resource" | "set_resource" => &["type", "player", "resource", "amount"],
+            "create_token" => &["type", "player", "token_type", "zone"],
+            "add_counter" | "remove_counter" => &["type", "card", "counter_type", "amount"],
+            _ => &[],
+        };
+        if !fields.is_empty() {
+            if let Some(key) = map.keys().find(|key| !fields.contains(&key.as_str())) {
+                return Err(CardinalError(format!(
+                    "Script '{}' effect '{}' has unsupported field '{}'",
+                    script_name, effect_type, key
+                )));
+            }
+        }
         
         match effect_type.as_str() {
             "damage" => {
@@ -91,10 +123,28 @@ fn execute_scripted_effect(
                 validate_non_negative(player, "player", script_name)?;
                 validate_u8_range(player, "player", script_name)?;
                 validate_positive(count, "count", script_name)?;
-                
-                // Draw cards: move from deck to hand
-                // For now, we don't have deck/hand tracking, so this is a placeholder
-                // In a full implementation, this would generate MoveCard commands
+                let player = PlayerId(player as u8);
+                if shuffled_decks.contains(&player) {
+                    return Err(CardinalError(format!(
+                        "Script '{}' cannot draw after shuffling the same deck in one effect batch",
+                        script_name
+                    )));
+                }
+                if unpredictable_decks.contains(&player) {
+                    return Err(CardinalError(format!(
+                        "Script '{}' cannot draw after an explicit movement involving the same deck in one effect batch",
+                        script_name
+                    )));
+                }
+
+                commands.extend(move_from_deck(
+                    state,
+                    player,
+                    count as usize,
+                    "hand",
+                    "draw",
+                    &mut remaining_decks,
+                )?);
             }
             "gain_life" => {
                 let player = extract_i32(&map, "player", script_name)?;
@@ -140,20 +190,44 @@ fn execute_scripted_effect(
                 let count = extract_i32(&map, "count", script_name)?;
                 
                 validate_non_negative(player, "player", script_name)?;
-                validate_non_negative(count, "count", script_name)?;
+                validate_positive(count, "count", script_name)?;
                 validate_u8_range(player, "player", script_name)?;
-                
-                // TODO: Implement milling (deck to graveyard)
+                let player = PlayerId(player as u8);
+                if shuffled_decks.contains(&player) {
+                    return Err(CardinalError(format!(
+                        "Script '{}' cannot mill after shuffling the same deck in one effect batch",
+                        script_name
+                    )));
+                }
+                if unpredictable_decks.contains(&player) {
+                    return Err(CardinalError(format!(
+                        "Script '{}' cannot mill after an explicit movement involving the same deck in one effect batch",
+                        script_name
+                    )));
+                }
+
+                commands.extend(move_from_deck(
+                    state,
+                    player,
+                    count as usize,
+                    "graveyard",
+                    "mill",
+                    &mut remaining_decks,
+                )?);
             }
             "discard" => {
                 let player = extract_i32(&map, "player", script_name)?;
                 let count = extract_i32(&map, "count", script_name)?;
                 
                 validate_non_negative(player, "player", script_name)?;
-                validate_non_negative(count, "count", script_name)?;
+                validate_positive(count, "count", script_name)?;
                 validate_u8_range(player, "player", script_name)?;
                 
-                // TODO: Implement discarding (hand to graveyard)
+                player_zone(state, PlayerId(player as u8), "hand", "discard")?;
+                return Err(CardinalError(format!(
+                    "Script '{}' discard effect is unsupported: card selection requires an explicit choice",
+                    script_name
+                )));
             }
             "move_card" => {
                 let card = extract_i32(&map, "card", script_name)?;
@@ -161,6 +235,13 @@ fn execute_scripted_effect(
                 let to_zone = extract_string(&map, "to_zone", script_name)?;
                 
                 validate_non_negative(card, "card", script_name)?;
+
+                for candidate in &state.players {
+                    let deck_name = format!("deck@{}", candidate.id.0);
+                    if from_zone == deck_name || to_zone == deck_name {
+                        unpredictable_decks.insert(candidate.id);
+                    }
+                }
                 
                 // Convert zone strings to ZoneId
                 let from_zone_id = string_to_zone_id(&from_zone);
@@ -173,29 +254,32 @@ fn execute_scripted_effect(
                 });
             }
             "shuffle_zone" => {
-                let _player = extract_i32(&map, "player", script_name)?;
-                let _zone = extract_string(&map, "zone", script_name)?;
-                
-                // NOTE: ShuffleZone is intentionally left unimplemented.
-                // A correct implementation must use the engine-owned RNG to deterministically
-                // reorder cards in the target zone within GameState. Until proper shuffling
-                // is wired up, this effect must not be used in live rules/effects.
-                return Err(CardinalError(
-                    "shuffle_zone effect is not yet implemented: it must update GameState and use the engine RNG to shuffle the zone".to_string()
-                ));
+                let player = extract_i32(&map, "player", script_name)?;
+                let zone_name = extract_string(&map, "zone", script_name)?;
+
+                validate_non_negative(player, "player", script_name)?;
+                validate_u8_range(player, "player", script_name)?;
+                let zone = player_zone(
+                    state,
+                    PlayerId(player as u8),
+                    &zone_name,
+                    "shuffle_zone",
+                )?;
+                commands.push(Command::ShuffleZone { zone: zone.id.clone() });
+                if zone_name == "deck" {
+                    shuffled_decks.insert(PlayerId(player as u8));
+                }
             }
             "pump" => {
                 let card = extract_i32(&map, "card", script_name)?;
-                let power = extract_i32(&map, "power", script_name)?;
-                let toughness = extract_i32(&map, "toughness", script_name)?;
+                let _power = extract_i32(&map, "power", script_name)?;
+                let _toughness = extract_i32(&map, "toughness", script_name)?;
                 
                 validate_non_negative(card, "card", script_name)?;
-                
-                commands.push(Command::ModifyStats {
-                    card: CardId(card as u32),
-                    power,
-                    toughness,
-                });
+                return Err(CardinalError(format!(
+                    "Script '{}' pump effect is unsupported: pump duration is not represented",
+                    script_name
+                )));
             }
             "set_stats" => {
                 let card = extract_i32(&map, "card", script_name)?;
@@ -305,19 +389,15 @@ fn execute_scripted_effect(
             }
             "create_token" => {
                 let player = extract_i32(&map, "player", script_name)?;
-                let token_type = extract_string(&map, "token_type", script_name)?;
-                let zone = extract_string(&map, "zone", script_name)?;
+                let _token_type = extract_string(&map, "token_type", script_name)?;
+                let _zone = extract_string(&map, "zone", script_name)?;
                 
                 validate_non_negative(player, "player", script_name)?;
                 validate_u8_range(player, "player", script_name)?;
-                
-                let zone_id = string_to_zone_id(&zone);
-                
-                commands.push(Command::CreateToken {
-                    player: PlayerId(player as u8),
-                    token_type,
-                    zone: zone_id,
-                });
+                return Err(CardinalError(format!(
+                    "Script '{}' create_token effect is unsupported: token type is not represented in game state",
+                    script_name
+                )));
             }
             "add_counter" => {
                 let card = extract_i32(&map, "card", script_name)?;
@@ -418,6 +498,90 @@ fn validate_u8_range(value: i32, field: &str, script_name: &str) -> Result<(), C
     Ok(())
 }
 
+fn player_zone<'a>(
+    state: &'a GameState,
+    player: PlayerId,
+    zone_name: &str,
+    effect_name: &str,
+) -> Result<&'a ZoneState, CardinalError> {
+    if !state.players.iter().any(|candidate| candidate.id == player) {
+        return Err(CardinalError(format!(
+            "{} effect references unknown player {}",
+            effect_name, player.0
+        )));
+    }
+
+    let expected_id = format!("{}@{}", zone_name, player.0);
+    let mut matching_zones = state.zones.iter().filter(|zone| {
+        zone.id.0 == expected_id && zone.owner == Some(player)
+    });
+    let zone = matching_zones.next().ok_or_else(|| {
+        CardinalError(format!(
+            "{} effect cannot find player-owned zone '{}'",
+            effect_name, expected_id
+        ))
+    })?;
+    if matching_zones.next().is_some() {
+        return Err(CardinalError(format!(
+            "{} effect found multiple player-owned zones named '{}'",
+            effect_name, expected_id
+        )));
+    }
+    Ok(zone)
+}
+
+fn move_from_deck(
+    state: &GameState,
+    player: PlayerId,
+    count: usize,
+    destination_name: &str,
+    effect_name: &str,
+    remaining_decks: &mut HashMap<PlayerId, Vec<CardId>>,
+) -> Result<Vec<Command>, CardinalError> {
+    let deck = player_zone(state, player, "deck", effect_name)?;
+    let destination = player_zone(state, player, destination_name, effect_name)?;
+    let deck_id = deck.id.clone();
+    let destination_id = destination.id.clone();
+    let remaining = remaining_decks
+        .entry(player)
+        .or_insert_with(|| deck.cards.clone());
+    let cards_to_move = count.min(remaining.len());
+    let cards: Vec<CardId> = remaining.drain(..cards_to_move).collect();
+
+    Ok(cards.into_iter().map(|card| Command::MoveCard {
+        card,
+        from: deck_id.clone(),
+        to: destination_id.clone(),
+    }).collect())
+}
+
+fn parse_builtin_count_and_player(
+    effect_suffix: &str,
+    controller: PlayerId,
+    effect_name: &str,
+) -> Result<(u32, PlayerId), CardinalError> {
+    let (count_text, player_text) = match effect_suffix.split_once("_player_") {
+        Some((count, player)) => (count, Some(player)),
+        None => (effect_suffix, None),
+    };
+    let count = count_text.parse::<u32>().map_err(|_| {
+        CardinalError(format!("Invalid {} count in effect suffix: {}", effect_name, effect_suffix))
+    })?;
+    if count == 0 {
+        return Err(CardinalError(format!(
+            "Builtin {} effect has zero count",
+            effect_name
+        )));
+    }
+    let player = match player_text {
+        Some(text) => PlayerId(text.parse::<u8>().map_err(|_| {
+            CardinalError(format!("Invalid player id in {} effect: {}", effect_name, text))
+        })?),
+        None => controller,
+    };
+    Ok((count, player))
+}
+
 fn string_to_zone_id(zone_str: &str) -> ZoneId {
     // Convert string to static ZoneId by leaking the string
     // Note: This intentionally leaks memory but zone IDs are expected to be
@@ -433,12 +597,27 @@ fn string_to_zone_id(zone_str: &str) -> ZoneId {
 /// Execute a builtin effect parsed from its string representation
 /// Format: "{effect_type}_{param1}_{param2}..."
 /// Examples: "damage_2", "draw_1", "gain_life_3", "pump_1_1"
-fn execute_builtin_effect(effect_str: &str, controller: PlayerId) -> Result<Vec<Command>, CardinalError> {
+fn execute_builtin_effect(
+    effect_str: &str,
+    controller: PlayerId,
+    state: &GameState,
+) -> Result<Vec<Command>, CardinalError> {
     // Handle different effect patterns
     if effect_str.starts_with("damage_") {
-        let amount = effect_str.strip_prefix("damage_")
-            .and_then(|s| s.parse::<i32>().ok())
-            .ok_or_else(|| CardinalError(format!("Invalid damage amount in: {}", effect_str)))?;
+        let suffix = effect_str.strip_prefix("damage_").unwrap_or("");
+        let (amount_text, target_spec) = if let Some((amount, target)) =
+            suffix.split_once("_target_")
+        {
+            (amount, Some(target))
+        } else if let Some((amount, player)) = suffix.split_once("_player_") {
+            (amount, Some(player))
+        } else if let Some(amount) = suffix.strip_suffix("_opponent") {
+            (amount, Some("opponent"))
+        } else {
+            (suffix, None)
+        };
+        let amount = amount_text.parse::<i32>()
+            .map_err(|_| CardinalError(format!("Invalid damage amount in: {}", effect_str)))?;
         
         // Validate amount is non-negative to prevent healing via damage
         if amount < 0 {
@@ -448,29 +627,73 @@ fn execute_builtin_effect(effect_str: &str, controller: PlayerId) -> Result<Vec<
             )));
         }
         
-        // TODO: Add proper target selection
-        // For now, damage affects the controller as a placeholder
-        // Future: request target via PendingChoice, then apply to selected target
-        Ok(vec![Command::ChangeLife {
-            player: controller,
-            delta: -amount,
-        }])
-    } else if effect_str.starts_with("draw_") {
-        let count = effect_str.strip_prefix("draw_")
-            .and_then(|s| s.parse::<u32>().ok())
-            .ok_or_else(|| CardinalError(format!("Invalid draw count in: {}", effect_str)))?;
-        
-        // Validate count is reasonable (prevent excessive draws)
-        if count == 0 {
-            return Err(CardinalError(format!(
-                "Builtin draw effect has zero count (effect: {})",
+        let target = match target_spec {
+            Some("controller") => {
+                if !state.players.iter().any(|candidate| candidate.id == controller) {
+                    return Err(CardinalError(format!(
+                        "Builtin damage effect references unknown controller {}",
+                        controller.0
+                    )));
+                }
+                Some(controller)
+            }
+            Some("opponent") => {
+                if !state.players.iter().any(|candidate| candidate.id == controller) {
+                    return Err(CardinalError(format!(
+                        "Builtin damage effect references unknown controller {}",
+                        controller.0
+                    )));
+                }
+                let mut opponents = state.players.iter()
+                    .filter(|candidate| candidate.id != controller);
+                let opponent = opponents.next().map(|candidate| candidate.id).ok_or_else(|| {
+                    CardinalError("Builtin damage effect cannot resolve an opponent".to_string())
+                })?;
+                if opponents.next().is_some() {
+                    return Err(CardinalError(
+                        "Builtin damage effect target 'opponent' is ambiguous in a multiplayer game"
+                            .to_string(),
+                    ));
+                }
+                Some(opponent)
+            }
+            Some(player_text) => {
+                let player = PlayerId(player_text.parse::<u8>().map_err(|_| {
+                    CardinalError(format!("Invalid damage target in: {}", effect_str))
+                })?);
+                if !state.players.iter().any(|candidate| candidate.id == player) {
+                    return Err(CardinalError(format!(
+                        "Builtin damage effect references unknown player {}",
+                        player.0
+                    )));
+                }
+                Some(player)
+            }
+            None => None,
+        };
+
+        match target {
+            Some(player) => Ok(vec![Command::ChangeLife {
+                player,
+                delta: -amount,
+            }]),
+            None => Err(CardinalError(format!(
+                "Builtin effect '{}' is unsupported: damage requires an explicit target; use '_target_opponent', '_target_controller', or '_target_<player_id>'",
                 effect_str
-            )));
+            ))),
         }
-        
-        // TODO: Implement card drawing
-        // For now, return empty (no MoveCard commands yet)
-        Ok(vec![])
+    } else if effect_str.starts_with("draw_") {
+        let suffix = effect_str.strip_prefix("draw_").unwrap_or("");
+        let (count, player) =
+            parse_builtin_count_and_player(suffix, controller, "draw")?;
+        Ok(move_from_deck(
+            state,
+            player,
+            count as usize,
+            "hand",
+            "draw",
+            &mut HashMap::new(),
+        )?)
     } else if effect_str.starts_with("gain_life_") {
         let amount = effect_str.strip_prefix("gain_life_")
             .and_then(|s| s.parse::<i32>().ok())
@@ -498,9 +721,14 @@ fn execute_builtin_effect(effect_str: &str, controller: PlayerId) -> Result<Vec<
         let amount = parts.get(0)
             .and_then(|s| s.parse::<i32>().ok())
             .ok_or_else(|| CardinalError(format!("Invalid life amount in: {}", effect_str)))?;
-        let player = parts.get(1)
-            .and_then(|s| s.parse::<u8>().ok())
-            .unwrap_or(controller.0);
+        if parts.len() > 2 {
+            return Err(CardinalError(format!("Invalid player id in: {}", effect_str)));
+        }
+        let player = match parts.get(1) {
+            Some(value) => value.parse::<u8>()
+                .map_err(|_| CardinalError(format!("Invalid player id in: {}", effect_str)))?,
+            None => controller.0,
+        };
         
         if amount < 0 {
             return Err(CardinalError(format!(
@@ -523,9 +751,14 @@ fn execute_builtin_effect(effect_str: &str, controller: PlayerId) -> Result<Vec<
         let amount = parts.get(0)
             .and_then(|s| s.parse::<i32>().ok())
             .ok_or_else(|| CardinalError(format!("Invalid life amount in: {}", effect_str)))?;
-        let player = parts.get(1)
-            .and_then(|s| s.parse::<u8>().ok())
-            .unwrap_or(controller.0);
+        if parts.len() > 2 {
+            return Err(CardinalError(format!("Invalid player id in: {}", effect_str)));
+        }
+        let player = match parts.get(1) {
+            Some(value) => value.parse::<u8>()
+                .map_err(|_| CardinalError(format!("Invalid player id in: {}", effect_str)))?,
+            None => controller.0,
+        };
         
         if amount < 0 {
             return Err(CardinalError(format!(
@@ -539,43 +772,25 @@ fn execute_builtin_effect(effect_str: &str, controller: PlayerId) -> Result<Vec<
             amount,
         }])
     } else if effect_str.starts_with("mill_") {
-        // Format: mill_{count}_player_{player_id}
-        let parts: Vec<&str> = effect_str.strip_prefix("mill_")
-            .unwrap_or("")
-            .split("_player_")
-            .collect();
-        
-        let _count = parts.get(0)
-            .and_then(|s| s.parse::<i32>().ok())
-            .ok_or_else(|| CardinalError(format!("Invalid mill count in: {}", effect_str)))?;
-        let _player = parts.get(1)
-            .and_then(|s| s.parse::<u8>().ok())
-            .unwrap_or(controller.0);
-        
-        // Placeholder: milling (deck to graveyard) is not implemented yet for builtin effects.
-        // Fail explicitly so game designers are not misled by a silent no-op.
-        Err(CardinalError(format!(
-            "Builtin effect '{}' is not implemented yet (milling is currently unsupported)",
-            effect_str
-        )))
+        let suffix = effect_str.strip_prefix("mill_").unwrap_or("");
+        let (count, player) =
+            parse_builtin_count_and_player(suffix, controller, "mill")?;
+        Ok(move_from_deck(
+            state,
+            player,
+            count as usize,
+            "graveyard",
+            "mill",
+            &mut HashMap::new(),
+        )?)
     } else if effect_str.starts_with("discard_") {
         // Format: discard_{count}_player_{player_id}
-        let parts: Vec<&str> = effect_str.strip_prefix("discard_")
-            .unwrap_or("")
-            .split("_player_")
-            .collect();
-        
-        let _count = parts.get(0)
-            .and_then(|s| s.parse::<i32>().ok())
-            .ok_or_else(|| CardinalError(format!("Invalid discard count in: {}", effect_str)))?;
-        let _player = parts.get(1)
-            .and_then(|s| s.parse::<u8>().ok())
-            .unwrap_or(controller.0);
-        
-        // Placeholder: discarding (hand to graveyard) is not implemented yet for builtin effects.
-        // Fail explicitly so game designers are not misled by a silent no-op.
+        let suffix = effect_str.strip_prefix("discard_").unwrap_or("");
+        let (_count, player) =
+            parse_builtin_count_and_player(suffix, controller, "discard")?;
+        player_zone(state, player, "hand", "discard")?;
         Err(CardinalError(format!(
-            "Builtin effect '{}' is not implemented yet (discarding is currently unsupported)",
+            "Builtin effect '{}' is unsupported: discard requires an explicit card choice",
             effect_str
         )))
     } else if effect_str.starts_with("pump_") {
@@ -605,6 +820,9 @@ fn execute_builtin_effect(effect_str: &str, controller: PlayerId) -> Result<Vec<
             .unwrap_or("")
             .split('_')
             .collect();
+        if parts.len() != 3 {
+            return Err(CardinalError(format!("Invalid set_stats effect: {}", effect_str)));
+        }
         
         let card = parts.get(0)
             .and_then(|s| s.parse::<u32>().ok())
@@ -822,16 +1040,11 @@ fn execute_builtin_effect(effect_str: &str, controller: PlayerId) -> Result<Vec<
         let last_underscore = remainder.rfind('_')
             .ok_or_else(|| CardinalError(format!("Missing zone separator in: {}", effect_str)))?;
         
-        let token_type = remainder[..last_underscore].to_string();
-        let zone_str = &remainder[last_underscore + 1..];
-        
-        let zone = string_to_zone_id(zone_str);
-        
-        Ok(vec![Command::CreateToken {
-            player: PlayerId(player),
-            token_type,
-            zone,
-        }])
+        let _ = (player, last_underscore);
+        Err(CardinalError(format!(
+            "Builtin effect '{}' is unsupported: token type is not represented in game state",
+            effect_str
+        )))
     } else if effect_str.starts_with("move_card_") {
         // Format: move_card_{card_id}_{from_zone}_{to_zone}
         let parts: Vec<&str> = effect_str.strip_prefix("move_card_")
@@ -896,18 +1109,7 @@ mod tests {
         let state = minimal_game_state();
         
         let result = execute_effect(&effect, None, controller, &state, None);
-        assert!(result.is_ok());
-        
-        let commands = result.unwrap();
-        assert_eq!(commands.len(), 1);
-        
-        match &commands[0] {
-            Command::ChangeLife { player, delta } => {
-                assert_eq!(*player, controller);
-                assert_eq!(*delta, -2);
-            }
-            _ => panic!("Expected ChangeLife command"),
-        }
+        assert!(result.unwrap_err().0.contains("explicit target"));
     }
     
     #[test]
@@ -941,11 +1143,7 @@ mod tests {
         let state = minimal_game_state();
         
         let result = execute_effect(&effect, None, controller, &state, None);
-        assert!(result.is_ok());
-        
-        // Draw not yet implemented, should return empty
-        let commands = result.unwrap();
-        assert_eq!(commands.len(), 0);
+        assert!(result.unwrap_err().0.contains("cannot find player-owned zone"));
     }
     
     #[test]
@@ -1126,20 +1324,9 @@ mod tests {
         let source = Some(CardId(5));
         let state = minimal_game_state();
         
-        let result = execute_effect(&effect, source, controller, &state, Some(&engine));
-        assert!(result.is_ok());
-        
-        let commands = result.unwrap();
-        assert_eq!(commands.len(), 1);
-        
-        match &commands[0] {
-            Command::ModifyStats { card, power, toughness } => {
-                assert_eq!(card.0, 5);
-                assert_eq!(*power, 2);
-                assert_eq!(*toughness, 2);
-            }
-            _ => panic!("Expected ModifyStats command"),
-        }
+        let error = execute_effect(&effect, source, controller, &state, Some(&engine))
+            .expect_err("pump must not assume a duration");
+        assert!(error.0.contains("duration"));
     }
     
     #[test]
@@ -1356,19 +1543,9 @@ mod tests {
         let controller = PlayerId(0);
         let state = minimal_game_state();
         
-        let result = execute_effect(&effect, None, controller, &state, Some(&engine));
-        assert!(result.is_ok());
-        
-        let commands = result.unwrap();
-        assert_eq!(commands.len(), 1);
-        
-        match &commands[0] {
-            Command::CreateToken { player, token_type, zone: _ } => {
-                assert_eq!(*player, PlayerId(0));
-                assert_eq!(token_type, "goblin");
-            }
-            _ => panic!("Expected CreateToken command"),
-        }
+        let error = execute_effect(&effect, None, controller, &state, Some(&engine))
+            .expect_err("token type is not represented in state");
+        assert!(error.0.contains("token type"));
     }
     
     #[test]
@@ -1553,12 +1730,20 @@ mod tests {
         
         let effect = EffectRef::Scripted("shuffle_card".to_string());
         let controller = PlayerId(0);
-        let state = minimal_game_state();
+        let mut state = minimal_game_state();
+        state.zones.push(ZoneState {
+            id: ZoneId("deck@0"),
+            owner: Some(PlayerId(0)),
+            cards: vec![CardId(1)],
+        });
         
-        // shuffle_zone is not yet implemented, so it should return an error
         let result = execute_effect(&effect, None, controller, &state, Some(&engine));
-        assert!(result.is_err());
-        assert!(result.unwrap_err().0.contains("not yet implemented"));
+        let commands = result.expect("shuffle should resolve a player-owned zone");
+        assert_eq!(commands.len(), 1);
+        assert!(matches!(
+            &commands[0],
+            Command::ShuffleZone { zone } if zone == &ZoneId("deck@0")
+        ));
     }
     
     #[test]
@@ -1816,19 +2001,9 @@ mod tests {
         let controller = PlayerId(0);
         let state = minimal_game_state();
         
-        let result = execute_effect(&effect, None, controller, &state, None);
-        assert!(result.is_ok());
-        
-        let commands = result.unwrap();
-        assert_eq!(commands.len(), 1);
-        
-        match &commands[0] {
-            Command::CreateToken { player, token_type, zone: _ } => {
-                assert_eq!(*player, PlayerId(0));
-                assert_eq!(token_type, "1/1_soldier");
-            }
-            _ => panic!("Expected CreateToken command"),
-        }
+        let error = execute_effect(&effect, None, controller, &state, None)
+            .expect_err("token type is not represented in state");
+        assert!(error.0.contains("token type"));
     }
     
     #[test]

@@ -31,6 +31,7 @@ trigger = "on_play"
 effect = "damage"
 [cards.abilities.params]
 amount = "2"
+target = "opponent"
 ```
 
 ### Rhai-Scripted Card
@@ -98,7 +99,7 @@ fn execute_ability() {
 ```
 
 ##### `lose_life(player: i32, amount: i32)`
-A player loses life (distinct from damage - doesn't trigger damage effects) - **not yet implemented in executor**.
+A player loses life (distinct from damage).
 
 ```rhai
 fn execute_ability() {
@@ -107,7 +108,7 @@ fn execute_ability() {
 ```
 
 ##### `set_life(player: i32, amount: i32)`
-Set a player's life to a specific value - **not yet implemented in executor**.
+Set a player's life to a specific value.
 
 ```rhai
 fn execute_ability() {
@@ -118,7 +119,8 @@ fn execute_ability() {
 #### Card Draw & Zone Movement
 
 ##### `draw_cards(player: i32, count: i32)`
-A player draws cards from their deck.
+A player draws available cards from their deck. Draw effects do not currently
+enforce `max_hand_size` or apply an empty-deck loss.
 
 ```rhai
 fn execute_ability() {
@@ -127,7 +129,7 @@ fn execute_ability() {
 ```
 
 ##### `mill_cards(player: i32, count: i32)`
-Move cards from top of a player's deck to their graveyard - **not yet implemented in executor**.
+Move available cards from the top of a player's deck to their graveyard.
 
 ```rhai
 fn execute_ability() {
@@ -136,25 +138,26 @@ fn execute_ability() {
 ```
 
 ##### `discard_cards(player: i32, count: i32)`
-Move cards from a player's hand to their graveyard - **not yet implemented in executor**.
+Not supported: discarding requires a card-selection mechanism. The executor returns an error.
 
 ```rhai
 fn execute_ability() {
-    discard_cards(1, 2)  // Opponent discards 2 cards
+    discard_cards(1, 2)  // Returns an unsupported-choice error
 }
 ```
 
 ##### `move_card(card: i32, from_zone: &str, to_zone: &str)`
-General purpose card movement between zones - **not yet implemented in executor**.
+Move a card between existing zone IDs, such as `field@0` and `graveyard@0`.
 
 ```rhai
 fn execute_ability() {
-    move_card(source_card, "field", "graveyard")  // Destroy this card
+    move_card(source_card, "field@0", "graveyard@0")
 }
 ```
 
 ##### `shuffle_zone(player: i32, zone: &str)`
-Shuffle a zone (typically a deck) - **not yet implemented in executor**.
+Shuffle a player-owned zone using the engine's seeded RNG. A script cannot draw
+or mill from that zone after requesting a shuffle in the same execution.
 
 ```rhai
 fn execute_ability() {
@@ -165,16 +168,17 @@ fn execute_ability() {
 #### Creature & Stat Modification
 
 ##### `pump_creature(card: i32, power: i32, toughness: i32)`
-Modify creature stats by a delta (can be negative).
+Unsupported: the engine does not have a duration or expiry model. The executor
+returns an error rather than applying a modifier of unspecified duration.
 
 ```rhai
 fn execute_ability() {
-    pump_creature(source_card, 2, 2)  // +2/+2
+    pump_creature(source_card, 2, 2)  // Returns an unsupported-duration error
 }
 ```
 
 ##### `set_stats(card: i32, power: i32, toughness: i32)`
-Set creature stats to specific values (not delta) - **not yet implemented in executor**.
+Set creature stats to specific values (not delta).
 
 ```rhai
 fn execute_ability() {
@@ -183,7 +187,7 @@ fn execute_ability() {
 ```
 
 ##### `modify_stat(card: i32, stat_name: &str, delta: i32)`
-Modify any card stat by name (generic stat modification) - **not yet implemented in executor**.
+Modify a card stat by name. These modifiers do not have an expiry model.
 
 ```rhai
 fn execute_ability() {
@@ -192,7 +196,7 @@ fn execute_ability() {
 ```
 
 ##### `set_stat(card: i32, stat_name: &str, value: &str)`
-Set any card stat to a specific value - **not yet implemented in executor**.
+Set a card stat to a specific value.
 
 ```rhai
 fn execute_ability() {
@@ -203,7 +207,7 @@ fn execute_ability() {
 #### Keyword Manipulation
 
 ##### `grant_keyword(card: i32, keyword: &str)`
-Grant a keyword to a card (e.g., "flying", "quick") - **not yet implemented in executor**.
+Grant a keyword to a card (e.g., "flying", "quick").
 
 ```rhai
 fn execute_ability() {
@@ -212,7 +216,7 @@ fn execute_ability() {
 ```
 
 ##### `remove_keyword(card: i32, keyword: &str)`
-Remove a keyword from a card - **not yet implemented in executor**.
+Remove a keyword from a card.
 
 ```rhai
 fn execute_ability() {
@@ -223,7 +227,7 @@ fn execute_ability() {
 #### Resource Manipulation
 
 ##### `gain_resource(player: i32, resource: &str, amount: i32)`
-Grant resources to a player (e.g., "mana", "action_points" from rules.toml) - **not yet implemented in executor**.
+Grant resources to a player (e.g., "mana", "action_points" from rules.toml).
 
 ```rhai
 fn execute_ability() {
@@ -232,7 +236,7 @@ fn execute_ability() {
 ```
 
 ##### `spend_resource(player: i32, resource: &str, amount: i32)`
-Spend/consume resources - **not yet implemented in executor**.
+Spend or consume resources.
 
 ```rhai
 fn execute_ability() {
@@ -241,7 +245,7 @@ fn execute_ability() {
 ```
 
 ##### `set_resource(player: i32, resource: &str, amount: i32)`
-Set resource to a specific value - **not yet implemented in executor**.
+Set a resource to a specific value.
 
 ```rhai
 fn execute_ability() {
@@ -252,18 +256,19 @@ fn execute_ability() {
 #### Token & Card Creation
 
 ##### `create_token(player: i32, token_type: &str, zone: &str)`
-Create a token card in a specified zone - **not yet implemented in executor**.
+Unsupported: token type is not represented in game state. The executor returns
+an error instead of creating a token without its requested type.
 
 ```rhai
 fn execute_ability() {
-    create_token(controller, "soldier_token", "field")  // Create a soldier token
+    create_token(0, "soldier_token", "field@0")  // Returns an unsupported-token error
 }
 ```
 
 #### Counter & Marker Manipulation
 
 ##### `add_counter(card: i32, counter_type: &str, amount: i32)`
-Add counters to a card (e.g., +1/+1 counters, charge counters) - **not yet implemented in executor**.
+Add counters to a card (e.g., +1/+1 counters, charge counters).
 
 ```rhai
 fn execute_ability() {
@@ -272,7 +277,7 @@ fn execute_ability() {
 ```
 
 ##### `remove_counter(card: i32, counter_type: &str, amount: i32)`
-Remove counters from a card - **not yet implemented in executor**.
+Remove counters from a card.
 
 ```rhai
 fn execute_ability() {
@@ -292,7 +297,7 @@ fn execute_ability() {
 ```
 
 ##### `drain(target: i32, amount: i32, controller: i32)`
-Common pattern: damage opponent and gain life - **not yet implemented in executor**.
+Common pattern: damage a player and gain life.
 
 ```rhai
 fn execute_ability() {
@@ -301,7 +306,7 @@ fn execute_ability() {
 ```
 
 ##### `cantrip(player: i32, effect: Dynamic)`
-Common pattern: effect + draw a card - **not yet implemented in executor**.
+Common pattern: effect + draw a card.
 
 ```rhai
 fn execute_ability() {
@@ -315,9 +320,8 @@ Scripts have access to these context variables:
 
 - `controller` - The player ID who controls the card (i32)
 - `source_card` - The card ID that triggered the ability (i32)
-- `active_player` - (Optional) The active player's ID (i32) - Available when provided by context
-- `turn_number` - (Optional) Current turn number (i32) - Available when provided by context
-- `phase` - (Optional) Current phase ID (string) - Available when provided by context
+- `active_player`, `turn_number`, and `phase` are optional context fields but
+  are not currently supplied by the effect executor.
 
 ```rhai
 fn execute_ability() {
@@ -434,19 +438,6 @@ toughness = "2"
 [[cards.abilities]]
 trigger = "etb"
 effect = "script:sky_knight"
-```
-
-### Example 6: Token Creation
-
-**File**: `scripts/summon_soldiers.rhai`
-```rhai
-// Create two 1/1 soldier tokens
-fn execute_ability() {
-    [
-        create_token(controller, "soldier_token", "field"),
-        create_token(controller, "soldier_token", "field")
-    ]
-}
 ```
 
 ### Example 7: Counter Manipulation
@@ -609,18 +600,18 @@ Existing TOML-only cards continue to work without changes:
 Planned features for the scripting system:
 
 1. **Game State Access** (Partially Complete):
-   - ✅ Context variables: controller, source_card, active_player, turn_number, phase
+   - ✅ Context variables: controller, source_card
+   - 🔄 Effect executor does not supply active_player, turn_number, or phase
    - 🔄 Read player life totals
    - 🔄 Query card counts in zones
    - 🔄 Access zone contents
 
-2. **TOML Attribute Access** (Script Helpers Only):
-   - ✅ Script helper functions for zone manipulation (move_card, shuffle_zone, mill, discard)
+2. **TOML Attribute Access**:
+   - ✅ Script helper functions for zone manipulation (move_card, shuffle_zone, mill)
+   - 🔄 Choice-based discard is not implemented and returns an error
    - ✅ Script helper functions for resource access/modification (gain_resource, spend_resource, set_resource)
    - ✅ Script helper functions for keyword manipulation (grant_keyword, remove_keyword)
    - ✅ Script helper functions for custom stat modification (modify_stat, set_stat)
-   - 🔄 Effect executor integration (helpers return command maps but executor does not yet apply these effects)
-   - **Note**: Currently, scripts can call these helpers and generate commands, but the engine executor does not implement these command types. They will fail with "unknown effect type" errors until executor support is added.
 
 3. **Target Selection** (Planned):
    - 🔄 Request player input for targets
@@ -742,7 +733,7 @@ Valid keywords: ["flying", "quick", "summoning_sick"]
 
 **Check if a card has a keyword:**
 ```rust
-use cardinal::engine::cards::{card_has_keyword, get_card};
+use cardinal_kernel::engine::cards::{card_has_keyword, get_card};
 
 if let Some(card) = get_card(registry, card_id) {
     if card_has_keyword(card, "flying") {
@@ -753,7 +744,7 @@ if let Some(card) = get_card(registry, card_id) {
 
 **Access card stats:**
 ```rust
-use cardinal::engine::cards::{get_card_stat, get_card_stat_i32};
+use cardinal_kernel::engine::cards::{get_card_stat, get_card_stat_i32};
 
 if let Some(card) = get_card(registry, card_id) {
     // Get stat as string

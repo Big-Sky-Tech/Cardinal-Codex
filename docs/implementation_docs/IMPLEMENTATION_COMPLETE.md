@@ -177,7 +177,7 @@ Follows all Cardinal design principles:
 ### Building a Pack
 
 ```rust
-use cardinal::pack::build_pack;
+use cardinal_kernel::pack::build_pack;
 
 // Create pack from directory
 build_pack("./my-cards", "./my-cards.ccpack")?;
@@ -186,7 +186,7 @@ build_pack("./my-cards", "./my-cards.ccpack")?;
 ### Loading a Pack
 
 ```rust
-use cardinal::pack::load_pack;
+use cardinal_kernel::pack::load_pack;
 
 // Load into memory (no extraction)
 let (manifest, files) = load_pack("./my-cards.ccpack")?;

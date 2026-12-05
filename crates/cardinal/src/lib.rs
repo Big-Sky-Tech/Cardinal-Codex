@@ -34,8 +34,11 @@ use crate::rules::card_loader::{load_cards_from_sources, validate_unique_card_id
 
 /// Load a `Ruleset` from a TOML file. Returns a conservative `CardinalError` on failure.
 pub fn load_rules<P: AsRef<Path>>(path: P) -> Result<RulesetToml, CardinalError> {
-    let content = fs::read_to_string(path).map_err(|e| CardinalError(format!("Failed to read rules file: {}", e)))?;
-    toml::from_str(&content).map_err(|e| CardinalError(format!("Failed to parse TOML: {}", e)))
+    let path = path.as_ref();
+    let content = fs::read_to_string(path)
+        .map_err(|e| CardinalError(format!("Failed to read rules file '{}': {}", path.display(), e)))?;
+    toml::from_str(&content)
+        .map_err(|e| CardinalError(format!("Failed to parse rules TOML '{}': {}", path.display(), e)))
 }
 
 /// Load a complete game configuration with rules and cards from separate sources
@@ -88,7 +91,7 @@ pub fn load_game_config<P: AsRef<Path>>(
     
     // Load cards from sources
     let cards = load_cards_from_sources(&sources)
-        .map_err(|e| CardinalError(format!("Failed to load cards: {}", e)))?;
+        .map_err(|e| CardinalError(format!("Failed to load cards: {:#}", e)))?;
     
     // Validate unique card IDs
     validate_unique_card_ids(&cards)

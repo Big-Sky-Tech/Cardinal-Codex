@@ -6,6 +6,8 @@ use crate::{
     rules::schema::Ruleset,
     state::gamestate::GameState,
     engine::scripting::RhaiEngine,
+    model::command::Command,
+    util::rng::GameRng,
 };
 
 pub struct GameEngine {
@@ -13,7 +15,7 @@ pub struct GameEngine {
     pub state: GameState,
     pub cards: crate::engine::cards::CardRegistry,
     pub scripting: RhaiEngine,
-    seed: u64,
+    rng: GameRng,
     next_choice_id: u32,
     next_stack_id: u32,
 }
@@ -26,7 +28,7 @@ impl GameEngine {
     pub fn new(rules: Ruleset, seed: u64, initial_state: GameState) -> Self {
         let cards = crate::engine::cards::build_registry(&rules.cards);
         let scripting = RhaiEngine::new();
-        Self { rules, state: initial_state, cards, scripting, seed, next_choice_id: 1, next_stack_id: 1 }
+        Self { rules, state: initial_state, cards, scripting, rng: GameRng::new(seed), next_choice_id: 1, next_stack_id: 1 }
     }
 
     /// Build a GameEngine directly from a `Ruleset`. This will create a minimal GameState
@@ -41,13 +43,17 @@ impl GameEngine {
         // initialization step at a higher level (e.g., in cardinal-cli or a web frontend).
         // This keeps file I/O out of the engine core.
         
-        Self { rules, state: initial, cards, scripting, seed, next_choice_id: 1, next_stack_id: 1 }
+        Self { rules, state: initial, cards, scripting, rng: GameRng::new(seed), next_choice_id: 1, next_stack_id: 1 }
     }
 
-    pub fn legal_actions(&self, _player: PlayerId) -> Vec<Action> {
-        // Start simple: implement legality later in engine/legality.rs
-        // Return only actions that make sense (PassPriority, PlayCard if allowed, etc).
-        vec![Action::PassPriority]
+    /// Returns pass priority when legal. Other legal actions are not enumerated yet.
+    pub fn legal_actions(&self, player: PlayerId) -> Vec<Action> {
+        let action = Action::PassPriority;
+        if self.validate_action(player, &action).is_ok() {
+            vec![action]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Generate the next unique stack item ID
@@ -55,6 +61,10 @@ impl GameEngine {
         let id = self.next_stack_id;
         self.next_stack_id += 1;
         id
+    }
+
+    pub(crate) fn reserve_stack_ids_through(&mut self, next_id: u32) {
+        self.next_stack_id = self.next_stack_id.max(next_id);
     }
 
     /// Generate the next unique choice ID
@@ -65,24 +75,33 @@ impl GameEngine {
     }
 
     pub fn apply_action(&mut self, player: PlayerId, action: Action) -> Result<StepResult, EngineError> {
-        // 1) validate
         self.validate_action(player, &action)?;
+        let state = self.state.clone();
+        let rng = self.rng.clone();
+        let next_choice_id = self.next_choice_id;
+        let next_stack_id = self.next_stack_id;
 
-        // 2) apply (reducer)
-        let mut events = crate::engine::reducer::apply(self, player, action)?;
+        let result = (|| {
+            let mut events = crate::engine::reducer::apply(self, player, action)?;
+            if self.state.ended.is_some() {
+                return Ok(StepResult { events });
+            }
+            self.auto_resolve_stack(&mut events)?;
+            self.check_game_end(&mut events);
+            self.advance_phase_if_ready(&mut events);
+            Ok(StepResult { events })
+        })();
+        if result.is_err() {
+            self.state = state;
+            self.rng = rng;
+            self.next_choice_id = next_choice_id;
+            self.next_stack_id = next_stack_id;
+        }
+        result
+    }
 
-        // 3) post-step checks (win/loss, auto-resolve stack, advance phase)
-        
-        // Check for win/loss conditions
-        self.check_game_end(&mut events);
-        
-        // Auto-resolve stack if it has items and no pending choice
-        self.auto_resolve_stack(&mut events);
-        
-        // Advance to next phase/step if appropriate
-        self.advance_phase_if_ready(&mut events);
-
-        Ok(StepResult { events })
+    pub(crate) fn commit_commands(&mut self, commands: &[Command]) -> Result<Vec<Event>, EngineError> {
+        crate::engine::events::try_commit_commands_with_rng(&mut self.state, &mut self.rng, commands)
     }
 
     fn check_game_end(&mut self, events: &mut Vec<Event>) {
@@ -106,35 +125,27 @@ impl GameEngine {
         }
     }
 
-    fn auto_resolve_stack(&mut self, events: &mut Vec<Event>) {
+    fn auto_resolve_stack(&mut self, events: &mut Vec<Event>) -> Result<(), EngineError> {
         // If the stack has items and there's no pending choice, resolve the top item
         while !self.state.stack.is_empty() && self.state.pending_choice.is_none() {
             if let Some(item) = self.state.stack.pop() {
                 let item_id = item.id;
                 
                 // Execute the effect and apply resulting commands
-                match crate::engine::effect_executor::execute_effect(
+                let commands = crate::engine::effect_executor::execute_effect(
                     &item.effect,
                     item.source,
                     item.controller,
                     &self.state,
                     Some(&self.scripting),
-                ) {
-                    Ok(commands) => {
-                        // Apply the commands and collect their events
-                        let effect_events = crate::engine::events::commit_commands(&mut self.state, &commands);
-                        events.extend(effect_events);
-                    }
-                    Err(_err) => {
-                        // Effect execution failed; silently continue resolving the stack.
-                        // Future: emit a dedicated Event to report the failure to callers
-                    }
-                }
+                )?;
+                events.extend(self.commit_commands(&commands)?);
                 
                 // Emit StackResolved event after executing effect
                 events.push(Event::StackResolved { item_id });
             }
         }
+        Ok(())
     }
 
     fn advance_phase_if_ready(&mut self, events: &mut Vec<Event>) {

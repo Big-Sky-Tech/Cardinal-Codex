@@ -1,8 +1,8 @@
-id = "goblin_warrior"
+id = "2"
 name = "Goblin Warrior"
 card_type = "Creature"
 cost = "1"
-description = "A quick and aggressive goblin creature"
+description = "A creature with no triggered ability."
 
 [stats]
 power = "2"

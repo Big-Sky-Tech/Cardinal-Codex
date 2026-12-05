@@ -56,11 +56,7 @@ fn shuffle_player_deck(
         .find(|z| z.id.0 == deck_zone_id_string);
 
     if let Some(zone) = deck_zone {
-        // Fisher-Yates shuffle
-        for i in (1..zone.cards.len()).rev() {
-            let j: usize = rng.generate::<u32>() as usize % (i + 1);
-            zone.cards.swap(i, j);
-        }
+        rng.shuffle(&mut zone.cards);
     }
 }
 
@@ -107,9 +103,14 @@ fn draw_cards(
         .map(|z| z.cards.clone())
         .unwrap_or_default();
 
+    let remaining_capacity = state.zones.iter()
+        .find(|z| z.id.0 == hand_zone_id_string)
+        .map(|z| rules.players.max_hand_size.saturating_sub(z.cards.len()))
+        .unwrap_or(0);
+
     // Draw from the top of deck (first card in the Vec)
     let cards_to_draw = deck_cards.iter()
-        .take(count as usize)
+        .take((count as usize).min(remaining_capacity))
         .cloned()
         .collect::<Vec<_>>();
 

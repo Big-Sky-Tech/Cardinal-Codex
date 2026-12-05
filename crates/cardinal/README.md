@@ -23,30 +23,35 @@ Cardinal gives you back:
 
 Here's how any game that uses Cardinal works:
 
-```python
-# 1. Create the engine
-engine = CardinalEngine.new(rules_file="rules.toml", seed=12345)
+```rust
+use cardinal_kernel::{
+    initialize_game, load_game_config, Action, EngineError, GameEngine, GameState,
+};
 
-# 2. Initialize the game
-engine.start_game(player1_deck, player2_deck)
+fn main() -> Result<(), EngineError> {
+    let rules = load_game_config("rules.toml", None)?;
+    let seed = 12345;
+    let state = GameState::from_ruleset(&rules);
+    let state = initialize_game(state, &rules, seed);
+    let mut engine = GameEngine::new(rules, seed, state);
 
-# 3. Game loop
-while game_is_running:
-    # Show the current state to the player
-    display(engine.state)
-    
-    # Get their action (e.g., "play card #5")
-    action = input("What do you do?")
-    
-    # Apply the action; get back events
-    result = engine.apply_action(player_id, action)
-    
-    # Show what happened
-    for event in result.events:
-        print_event(event)
+    let player = engine.state.turn.priority_player;
+    let result = engine.apply_action(player, Action::PassPriority)?;
+    let _events = result.events; // Process these events in your frontend.
+    Ok(())
+}
 ```
 
 That's it. Cardinal handles the complexity; you handle the UI.
+
+### Command helper migration
+
+The low-level `engine::events::commit_commands` now returns
+`Result<Vec<Event>, EngineError>` instead of `Vec<Event>`; callers must handle
+the result. This is a source-breaking change for existing callers. The helper
+rejects batches containing `ShuffleZone` before applying any commands. To
+commit a shuffle, use `engine::events::try_commit_commands_with_rng` with a
+persistent seeded `GameRng`; the `GameEngine` uses its own RNG internally.
 
 ## Cardinal's Four Core Principles
 
@@ -615,58 +620,30 @@ crates/cardinal/src/
 ### 1. Add to Cargo.toml
 ```toml
 [dependencies]
-cardinal = { path = "../../crates/cardinal" }
+cardinal-kernel = "0.1.1"
 ```
 
 ### 2. Create a rules.toml
-Define your game:
-```toml
-[game]
-name = "My Cool TCG"
-
-[[phases]]
-name = "start"
-steps = ["untap", "upkeep", "draw"]
-
-[[phases]]
-name = "main"
-
-[[phases]]
-name = "combat"
-
-[[phases]]
-name = "end"
-
-[[zones]]
-name = "hand"
-visible_to = "owner"
-
-[[zones]]
-name = "field"
-visible_to = "all"
-
-[[cards]]
-id = 1
-name = "Goblin Scout"
-type = "creature"
-cost = "1R"
-# ... more cards
-```
+Define the rules and zones for your game in the TOML schema described in the
+[rules documentation](https://github.com/Big-Sky-Tech/Cardinal-Codex/blob/main/docs/README_DETAILED.md).
 
 ### 3. Initialize and Run
 ```rust
-use cardinal::{GameEngine, Action, PlayerId};
+use cardinal_kernel::{
+    initialize_game, load_game_config, Action, EngineError, GameEngine, GameState,
+};
 
-let engine = GameEngine::new_from_file("rules.toml", seed)?;
-engine.start_game(deck_0, deck_1)?;
+fn main() -> Result<(), EngineError> {
+    let rules = load_game_config("rules.toml", None)?;
+    let seed = 42;
+    let state = GameState::from_ruleset(&rules);
+    let state = initialize_game(state, &rules, seed);
+    let mut engine = GameEngine::new(rules, seed, state);
 
-loop {
-    let action = get_player_input();
-    let result = engine.apply_action(player_id, action)?;
-    
-    for event in &result.events {
-        display_event(event);
-    }
+    let player = engine.state.turn.priority_player;
+    let result = engine.apply_action(player, Action::PassPriority)?;
+    let _events = result.events; // Process these events in your frontend.
+    Ok(())
 }
 ```
 

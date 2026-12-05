@@ -49,7 +49,7 @@ script_path = "scripts/fireball.rhai"  # Reference script in scripts/ directory
 
 Load it explicitly:
 ```rust
-use cardinal::{load_game_config, CardSource};
+use cardinal_kernel::{load_game_config, CardSource};
 let sources = vec![CardSource::File("./cards.toml".into())];
 let ruleset = load_game_config("./rules.toml", Some(sources))?;
 ```
@@ -110,13 +110,13 @@ cargo run --bin cardinal-cli
 Or in code:
 
 ```rust
-use cardinal::load_game_config;
+use cardinal_kernel::load_game_config;
 
 // Default: loads from cards/ directory automatically
 let ruleset = load_game_config("./rules.toml", None)?;
 
 // Explicit:
-use cardinal::CardSource;
+use cardinal_kernel::CardSource;
 let sources = vec![CardSource::Directory("./cards".into())];
 let ruleset = load_game_config("./rules.toml", Some(sources))?;
 ```
@@ -131,7 +131,7 @@ cardinal-cli build-pack ./cards ./my-cards.ccpack
 
 Load from a pack:
 ```rust
-use cardinal::{load_game_config, CardSource};
+use cardinal_kernel::{load_game_config, CardSource};
 let sources = vec![CardSource::Pack("./my-cards.ccpack".into())];
 let ruleset = load_game_config("./rules.toml", Some(sources))?;
 ```
@@ -143,7 +143,7 @@ See [PACK_SYSTEM.md](../PACK_SYSTEM.md) for more details.
 For typical projects, use **either** `cards.toml` **or** `cards/` directory. However, you can explicitly combine sources for advanced scenarios like base set + expansion packs:
 
 ```rust
-use cardinal::{load_game_config, CardSource};
+use cardinal_kernel::{load_game_config, CardSource};
 
 // Base cards from directory + expansion pack
 let sources = vec![

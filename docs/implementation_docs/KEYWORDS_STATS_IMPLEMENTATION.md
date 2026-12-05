@@ -94,7 +94,7 @@ element = "air"
 ### Working with Keywords in Code
 
 ```rust
-use cardinal::engine::cards::{card_has_keyword, get_card, build_validated_registry};
+use cardinal_kernel::engine::cards::{card_has_keyword, get_card, build_validated_registry};
 
 // Build registry with validation
 let registry = build_validated_registry(&cards, &ruleset)?;
@@ -110,7 +110,7 @@ if let Some(card) = get_card(&registry, card_id) {
 ### Working with Stats in Code
 
 ```rust
-use cardinal::engine::cards::{get_card_stat_i32, parse_card_stat_i32};
+use cardinal_kernel::engine::cards::{get_card_stat_i32, parse_card_stat_i32};
 
 if let Some(card) = get_card(&registry, card_id) {
     // Option-based access (silent on errors)

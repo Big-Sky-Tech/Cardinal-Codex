@@ -54,7 +54,7 @@ cardinal-cli build-pack ./my-pack ./output/my-pack.ccpack
 Using the Rust API:
 
 ```rust
-use cardinal::pack::build_pack;
+use cardinal_kernel::pack::build_pack;
 
 build_pack("./my-pack", "./output/my-pack.ccpack")?;
 ```
@@ -64,7 +64,7 @@ build_pack("./my-pack", "./output/my-pack.ccpack")?;
 ### In-Memory Loading
 
 ```rust
-use cardinal::pack::load_pack;
+use cardinal_kernel::pack::load_pack;
 
 // Load pack into memory (no disk extraction)
 let (manifest, files) = load_pack("./my-pack.ccpack")?;
@@ -162,7 +162,7 @@ sha256 = "793e8c08e2ed61d293cad999ce59d6c7da4de28c9b587e59b636d0205f18596a"
 All pack operations use `anyhow::Result` for detailed error messages:
 
 ```rust
-use cardinal::pack::build_pack;
+use cardinal_kernel::pack::build_pack;
 
 match build_pack("./my-pack", "./output.ccpack") {
     Ok(_) => println!("Pack built successfully"),
@@ -220,7 +220,7 @@ cargo test pack
 Example test pack creation:
 
 ```rust
-use cardinal::pack::{build_pack, load_pack};
+use cardinal_kernel::pack::{build_pack, load_pack};
 
 // Create test pack
 build_pack("./test-pack", "./test.ccpack")?;
