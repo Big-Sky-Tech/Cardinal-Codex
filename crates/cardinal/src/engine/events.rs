@@ -48,13 +48,10 @@ pub fn try_commit_commands_with_rng(
                     return Err(crate::error::CardinalError(format!("Player {} does not exist", player.0)));
                 }
             }
-            Command::CreateToken { player, zone, .. } => {
-                if !next_state.players.iter().any(|candidate| candidate.id == *player) {
-                    return Err(crate::error::CardinalError(format!("Player {} does not exist", player.0)));
-                }
-                if !next_state.zones.iter().any(|candidate| candidate.id == *zone) {
-                    return Err(crate::error::CardinalError(format!("Destination zone '{}' does not exist", zone.0)));
-                }
+            Command::CreateToken { .. } => {
+                return Err(crate::error::CardinalError(
+                    "CreateToken is unsupported: token type is not represented in game state".to_string(),
+                ));
             }
             Command::ModifyStats { card, .. }
             | Command::SetStats { card, .. }
@@ -70,7 +67,13 @@ pub fn try_commit_commands_with_rng(
                     )));
                 }
             }
-            _ => {}
+            Command::PushStack { item } => {
+                if !next_state.players.iter().any(|candidate| candidate.id == item.controller) {
+                    return Err(crate::error::CardinalError(format!(
+                        "Player {} does not exist", item.controller.0
+                    )));
+                }
+            }
         }
         events.extend(commit_commands(&mut next_state, std::slice::from_ref(command))?);
     }

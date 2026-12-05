@@ -83,6 +83,9 @@ impl GameEngine {
 
         let result = (|| {
             let mut events = crate::engine::reducer::apply(self, player, action)?;
+            if self.state.ended.is_some() {
+                return Ok(StepResult { events });
+            }
             self.auto_resolve_stack(&mut events)?;
             self.check_game_end(&mut events);
             self.advance_phase_if_ready(&mut events);
