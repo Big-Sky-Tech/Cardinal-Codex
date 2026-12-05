@@ -171,7 +171,7 @@ mod tests {
     fn shipped_pack_can_be_unpacked_rebuilt_and_unpacked_again() {
         let temp = tempfile::tempdir().unwrap();
         let source =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/example-pack.ccpack");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/example-pack.ccpack");
         let (_, original) = load_pack(&source).unwrap();
         let unpacked = temp.path().join("source");
         unpack_pack(&source, &unpacked).unwrap();
