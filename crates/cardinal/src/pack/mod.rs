@@ -43,3 +43,13 @@ pub mod loader;
 pub use metadata::{PackMeta, FileEntry, Manifest};
 pub use builder::build_pack;
 pub use loader::{load_pack, list_pack, unpack_pack};
+
+/// The pack format uses UTF-8 paths relative to the pack root on every platform.
+fn validate_pack_path(path: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !path.contains(['\\', ':', '\0'])
+            && path.split('/').all(|part| !matches!(part, "" | "." | "..")),
+        "Expected a relative pack file path, got {path:?}"
+    );
+    Ok(())
+}

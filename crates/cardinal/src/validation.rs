@@ -538,7 +538,7 @@ mod tests {
         let dir = TestDir::new("rules");
         let path = dir.0.join("rules.toml");
         let mut rules: Ruleset =
-            toml::from_str(include_str!("../../../examples/rules_example.toml")).unwrap();
+            toml::from_str(include_str!("../tests/fixtures/rules_example.toml")).unwrap();
         rules.game.name.clear();
         rules.players.starting_life = 0;
         rules.turn.phases[1].id = rules.turn.phases[0].id.clone();

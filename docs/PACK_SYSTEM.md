@@ -110,12 +110,17 @@ cardinal-cli unpack-pack ./my-pack.ccpack ./output-dir
 ## File Filtering
 
 The pack builder automatically excludes:
-- Hidden files and directories (starting with `.`)
+- The generated root `manifest.toml` and the chosen output file when rebuilding in place
+- Hidden files and directories inside the pack (starting with `.`)
 - Version control (`.git/`, `.svn/`, etc.)
 - Editor artifacts (`.swp`, `.bak`, `~` suffix)
 - Build directories (`node_modules/`, `target/`, `dist/`, `build/`)
 - System files (`.DS_Store`, `Thumbs.db`)
 - Python cache (`__pycache__/`)
+
+Pack assets must be regular files with relative UTF-8 paths. The builder and
+loader reject links and special entries. Use forward slashes between path
+components and omit drive prefixes, colons, and dot components.
 
 ## Deterministic Builds
 

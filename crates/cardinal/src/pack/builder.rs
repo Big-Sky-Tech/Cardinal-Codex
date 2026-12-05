@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
-use std::fs::File;
-use std::io::Read;
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -16,97 +16,116 @@ use super::metadata::{FileEntry, Manifest, PackMeta};
 /// # Returns
 /// Result indicating success or detailed error
 ///
-/// # Process
-/// 1. Validate that pack.toml exists and parse it
-/// 2. Walk directory and collect all valid files (sorted)
-/// 3. Compute SHA-256 for each file
-/// 4. Generate manifest.toml
-/// 5. Create tar archive with all files + manifest
-/// 6. Compress with zstd
+/// Entries are sorted and archived with fixed metadata. The generated manifest
+/// records the size and SHA-256 of the bytes written for each file.
 pub fn build_pack<P: AsRef<Path>, Q: AsRef<Path>>(input_dir: P, output_file: Q) -> Result<()> {
-    let input_dir = input_dir.as_ref();
+    let input_dir = input_dir.as_ref().canonicalize().with_context(|| {
+        format!(
+            "Failed to resolve input directory {}",
+            input_dir.as_ref().display()
+        )
+    })?;
     let output_file = output_file.as_ref();
+    let output_name = output_file
+        .file_name()
+        .context("Expected an output file name")?;
+    let parent = output_file
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = parent
+        .canonicalize()
+        .with_context(|| format!("Failed to resolve output directory {}", parent.display()))?;
+    let output_path = parent.join(output_name);
+    let output_path = if output_path.is_symlink() {
+        output_path.canonicalize()?
+    } else {
+        output_path
+    };
 
-    // Step 1: Load and validate pack.toml
-    let pack_toml_path = input_dir.join("pack.toml");
-    if !pack_toml_path.exists() {
-        anyhow::bail!("pack.toml not found in {}", input_dir.display());
+    let mut paths = collect_files(&input_dir, &output_path)?;
+    paths.sort();
+    let mut files = Vec::with_capacity(paths.len());
+    let mut pack_meta: Option<PackMeta> = None;
+    let mut options = tempfile::Builder::new();
+    options.prefix(".cardinal-pack-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = match fs::metadata(&output_path) {
+            Ok(metadata) => metadata.permissions().mode() & 0o777,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0o666,
+            Err(err) => return Err(err.into()),
+        };
+        options.permissions(fs::Permissions::from_mode(mode));
     }
+    let mut staging = options.tempfile_in(
+        output_path
+            .parent()
+            .context("Expected an output directory")?,
+    )?;
+    let encoder = zstd::Encoder::new(staging.as_file_mut(), 3)?;
+    let mut tar = tar::Builder::new(encoder);
 
-    let pack_toml_content = std::fs::read_to_string(&pack_toml_path)
-        .with_context(|| format!("Failed to read pack.toml at {}", pack_toml_path.display()))?;
-
-    let pack_meta: PackMeta = toml::from_str(&pack_toml_content)
-        .with_context(|| format!("Failed to parse pack.toml at {}", pack_toml_path.display()))?;
-
-    // Step 2: Collect all files, excluding unwanted ones
-    let mut file_paths = collect_files(input_dir)?;
-
-    // Sort for deterministic builds
-    file_paths.sort();
-
-    // Step 3: Generate file entries with hashes
-    let mut file_entries = Vec::new();
-    for file_path in &file_paths {
-        let full_path = input_dir.join(file_path);
-        let metadata = std::fs::metadata(&full_path)
-            .with_context(|| format!("Failed to read metadata for {}", full_path.display()))?;
-
-        let size = metadata.len();
-        let hash = compute_sha256(&full_path)
-            .with_context(|| format!("Failed to compute hash for {}", full_path.display()))?;
-
-        // Normalize path to use forward slashes
-        let normalized_path = file_path.to_string_lossy().replace('\\', "/");
-
-        file_entries.push(FileEntry {
-            path: normalized_path,
-            size,
-            sha256: hash,
+    for path in paths {
+        let full_path = input_dir.join(&path);
+        let content = fs::read(&full_path)
+            .with_context(|| format!("Failed to read {}", full_path.display()))?;
+        if path == Path::new("pack.toml") {
+            let metadata = std::str::from_utf8(&content).context("pack.toml is not UTF-8")?;
+            pack_meta = Some(toml::from_str(metadata).context("Failed to parse pack.toml")?);
+        }
+        let name = path
+            .to_str()
+            .context("Pack paths must be UTF-8")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        super::validate_pack_path(&name)?;
+        append_file(&mut tar, &name, &content)
+            .with_context(|| format!("Failed to archive {}", path.display()))?;
+        files.push(FileEntry {
+            path: name,
+            size: content.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(&content)),
         });
     }
 
-    // Step 4: Create manifest
     let manifest = Manifest {
-        pack: pack_meta.clone(),
-        files: file_entries,
+        pack: pack_meta
+            .with_context(|| format!("pack.toml not found in {}", input_dir.display()))?,
+        files,
     };
-
-    let manifest_toml = toml::to_string_pretty(&manifest)
-        .context("Failed to serialize manifest to TOML")?;
-
-    // Step 5: Create tar archive
-    let tar_data = create_tar_archive(input_dir, &file_paths, &manifest_toml)
-        .context("Failed to create tar archive")?;
-
-    // Step 6: Compress with zstd
-    let compressed = zstd::encode_all(&tar_data[..], 3)
-        .context("Failed to compress archive with zstd")?;
-
-    // Write to output file
-    std::fs::write(output_file, compressed)
+    let manifest_toml =
+        toml::to_string_pretty(&manifest).context("Failed to serialize manifest")?;
+    append_file(&mut tar, "manifest.toml", manifest_toml.as_bytes())?;
+    tar.into_inner()?.finish()?;
+    staging
+        .persist(&output_path)
         .with_context(|| format!("Failed to write output file {}", output_file.display()))?;
 
     println!("✓ Pack built successfully: {}", output_file.display());
-    println!("  Pack ID: {}", pack_meta.pack_id);
-    println!("  Version: {}", pack_meta.version);
-    println!("  Files: {}", file_paths.len());
+    println!("  Pack ID: {}", manifest.pack.pack_id);
+    println!("  Version: {}", manifest.pack.version);
+    println!("  Files: {}", manifest.files.len());
 
     Ok(())
 }
 
 /// Collect all files from the input directory, excluding unwanted files
-fn collect_files(input_dir: &Path) -> Result<Vec<PathBuf>> {
+fn collect_files(input_dir: &Path, output_path: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
 
     for entry in WalkDir::new(input_dir)
+        .min_depth(1)
         .into_iter()
         .filter_entry(|e| !is_excluded(e))
     {
         let entry = entry.context("Failed to read directory entry")?;
 
-        // Skip directories
-        if entry.file_type().is_dir() {
+        if entry.file_type().is_dir()
+            || entry.path() == output_path
+            || (entry.file_type().is_symlink()
+                && entry.path().canonicalize().is_ok_and(|path| path.as_path() == output_path))
+        {
             continue;
         }
 
@@ -117,6 +136,14 @@ fn collect_files(input_dir: &Path) -> Result<Vec<PathBuf>> {
             .context("Failed to compute relative path")?
             .to_path_buf();
 
+        if relative_path == Path::new("manifest.toml") {
+            continue;
+        }
+        anyhow::ensure!(
+            entry.file_type().is_file(),
+            "Expected a regular file at {}",
+            entry.path().display()
+        );
         files.push(relative_path);
     }
 
@@ -155,59 +182,14 @@ fn is_excluded(entry: &walkdir::DirEntry) -> bool {
     false
 }
 
-/// Compute SHA-256 hash of a file
-fn compute_sha256(path: &Path) -> Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 8192];
-
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-    }
-
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
-/// Create a tar archive containing all files plus the generated manifest
-fn create_tar_archive(
-    input_dir: &Path,
-    file_paths: &[PathBuf],
-    manifest_toml: &str,
-) -> Result<Vec<u8>> {
-    let mut tar_data = Vec::new();
-    {
-        let mut tar = tar::Builder::new(&mut tar_data);
-
-        // Add all collected files
-        for file_path in file_paths {
-            let full_path = input_dir.join(file_path);
-            let mut file = File::open(&full_path)
-                .with_context(|| format!("Failed to open file {}", full_path.display()))?;
-
-            // Normalize path to use forward slashes
-            let normalized_path = file_path.to_string_lossy().replace('\\', "/");
-
-            tar.append_file(&normalized_path, &mut file)
-                .with_context(|| format!("Failed to add {} to archive", normalized_path))?;
-        }
-
-        // Add manifest.toml
-        let manifest_bytes = manifest_toml.as_bytes();
-        let mut header = tar::Header::new_gnu();
-        header.set_path("manifest.toml")?;
-        header.set_size(manifest_bytes.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-
-        tar.append(&header, manifest_bytes)
-            .context("Failed to add manifest.toml to archive")?;
-
-        tar.finish().context("Failed to finalize tar archive")?;
-    }
-
-    Ok(tar_data)
+/// Pack entries are data files. Their headers depend only on the path and contents.
+fn append_file<W: Write>(archive: &mut tar::Builder<W>, path: &str, bytes: &[u8]) -> Result<()> {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_mode(0o644);
+    header.set_size(bytes.len() as u64);
+    archive.append_data(&mut header, path, bytes)?;
+    Ok(())
 }
