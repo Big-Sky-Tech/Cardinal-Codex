@@ -36,7 +36,7 @@ fn read_archive(path: &Path) -> Result<(Manifest, Vec<u8>)> {
     let data = zstd::decode_all(file).context("Failed to decompress pack file with zstd")?;
     let mut manifest_text = None;
     let mut archive = tar::Archive::new(Cursor::new(&data));
-    for entry in archive.entries_with_seek()? {
+    for entry in archive.entries()? {
         let mut entry = entry?;
         let path = entry.path_bytes();
         let path = std::str::from_utf8(&path).context("Pack paths must be UTF-8")?;

@@ -121,7 +121,11 @@ fn collect_files(input_dir: &Path, output_path: &Path) -> Result<Vec<PathBuf>> {
     {
         let entry = entry.context("Failed to read directory entry")?;
 
-        if entry.file_type().is_dir() || entry.path() == output_path {
+        if entry.file_type().is_dir()
+            || entry.path() == output_path
+            || (entry.file_type().is_symlink()
+                && entry.path().canonicalize().is_ok_and(|path| path.as_path() == output_path))
+        {
             continue;
         }
 
