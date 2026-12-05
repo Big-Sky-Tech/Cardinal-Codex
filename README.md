@@ -4,6 +4,7 @@ A **headless, deterministic game engine** for trading card games (TCGs). Define 
 
 ## Quick Links
 
+- **[Your First Cardinal Game](docs/FIRST_GAME_GUIDE.md)** — Run and customize the example game
 - **[README_DETAILED.md](README_DETAILED.md)** — Complete guide (start here if you're new)
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — Deep dive into design principles
 - **[crates/cardinal/README.md](crates/cardinal/README.md)** — API documentation
@@ -14,7 +15,7 @@ A **headless, deterministic game engine** for trading card games (TCGs). Define 
 
 ✅ **Fully Deterministic** — Same seed + actions = identical outcome  
 ✅ **Data-Driven Rules** — Define cards in TOML (no code changes)  
-✅ **14 Builtin Effects** — Create cards without scripting (draw partially implemented)  
+✅ **Builtin Effects** — Create cards without scripting (some effects are constrained)<br>
 ✅ **Hybrid Card System** — TOML builtins + Rhai scripts for flexibility  
 ✅ **Headless** — Embed in any interface (web, mobile, terminal, AI)  
 ✅ **Event-Based** — Complete game log for replays and debugging  
@@ -77,15 +78,29 @@ cargo test
 ### Use in Your Project
 
 ```rust
-use cardinal::{GameEngine, Action, PlayerId};
+use cardinal_kernel::{
+    initialize_game, load_game_config, Action, EngineError, GameEngine, GameState,
+};
 
-let engine = GameEngine::new_from_file("rules.toml", seed)?;
-engine.start_game(deck_0, deck_1)?;
+fn main() -> Result<(), EngineError> {
+    let rules = load_game_config("rules.toml", None)?;
+    let seed = 42;
+    let state = GameState::from_ruleset(&rules);
+    let state = initialize_game(state, &rules, seed);
+    let mut engine = GameEngine::new(rules, seed, state);
 
-let result = engine.apply_action(player_id, action)?;
-for event in &result.events {
-    // Process event...
+    let player = engine.state.turn.priority_player;
+    let result = engine.apply_action(player, Action::PassPriority)?;
+    let _events = result.events; // Process these events in your frontend.
+    Ok(())
 }
+```
+
+Add the published kernel crate to `Cargo.toml`:
+
+```toml
+[dependencies]
+cardinal-kernel = "0.1.1"
 ```
 
 ## What is Cardinal?
@@ -228,7 +243,7 @@ Use builtin effects without any scripting. See [BUILTIN_EFFECTS.md](BUILTIN_EFFE
 Example:
 ```toml
 [[cards]]
-id = "lightning_bolt"
+id = "1"
 name = "Lightning Bolt"
 card_type = "spell"
 cost = "1"
@@ -238,6 +253,7 @@ trigger = "on_play"
 effect = "damage"
 [cards.abilities.params]
 amount = "3"
+target = "opponent"
 ```
 
 **2. Scripted Cards (For complex custom behavior)**
@@ -247,12 +263,12 @@ Use Rhai scripts for unique mechanics. See [SCRIPTING_GUIDE.md](SCRIPTING_GUIDE.
 
 Cardinal supports **14 builtin effect types** (1 partially implemented):
 - Life & Damage: `damage`, `gain_life`, `lose_life`, `set_life`
-- Card Draw: `draw` (⚠️ not yet fully implemented), `move_card`
+- Card Draw: `draw`, `move_card`
 - Creature Stats: `set_stats`
 - Keywords: `grant_keyword`, `remove_keyword`
 - Resources: `gain_resource`, `spend_resource`, `set_resource`
 - Counters: `add_counter`, `remove_counter`
-- Tokens: `create_token`
+- Tokens: `create_token` is unsupported until token type is represented in state
 
 See [BUILTIN_EFFECTS.md](BUILTIN_EFFECTS.md) for complete documentation and examples.
 

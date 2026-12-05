@@ -1,8 +1,8 @@
-id = "healing_potion"
+id = "3"
 name = "Healing Potion"
 card_type = "Spell"
 cost = "1"
-description = "Restore 3 life to any target"
+description = "On play, its controller gains 3 life."
 
 [stats]
 power = "0"

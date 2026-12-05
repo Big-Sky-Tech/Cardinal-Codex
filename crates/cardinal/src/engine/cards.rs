@@ -110,14 +110,57 @@ fn effect_to_command(
     let id = *stack_id;
     *stack_id += 1;
 
+    let allowed_params: &[&str] = match effect_kind {
+        "damage" => &["amount", "target"],
+        "draw" | "mill" | "discard" => &["amount", "player"],
+        "gain_life" => &["amount"],
+        "pump" => &["power", "toughness"],
+        "lose_life" | "set_life" => &["amount", "player"],
+        "set_stats" => &["card", "power", "toughness"],
+        "grant_keyword" | "remove_keyword" => &["card", "keyword"],
+        "gain_resource" | "spend_resource" | "set_resource" => &["player", "resource", "amount"],
+        "add_counter" | "remove_counter" => &["card", "counter_type", "amount"],
+        "create_token" => &["player", "token_type", "zone"],
+        "move_card" => &["card", "from_zone", "to_zone"],
+        _ => &[],
+    };
+    if let Some(field) = params.keys().filter(|key| !allowed_params.contains(&key.as_str())).min() {
+        let message = Box::leak(format!(
+            "unsupported parameter '{}' for effect '{}'", field, effect_kind
+        ).into_boxed_str());
+        return Some(Command::PushStack {
+            item: StackItem {
+                id,
+                source: Some(source),
+                controller,
+                effect: EffectRef::Builtin(message),
+            },
+        });
+    }
+    // The builtin wire format separates these fields with underscores.
+    for field in match effect_kind {
+        "create_token" => &["zone"][..],
+        "move_card" => &["from_zone"][..],
+        _ => &[][..],
+    } {
+        if params.get(*field).is_some_and(|value| value.contains('_')) {
+            let message = Box::leak(format!(
+                "unsupported underscore in parameter '{}' for effect '{}'", field, effect_kind
+            ).into_boxed_str());
+            return Some(Command::PushStack {
+                item: StackItem {
+                    id,
+                    source: Some(source),
+                    controller,
+                    effect: EffectRef::Builtin(message),
+                },
+            });
+        }
+    }
+
     // Check if this is a scripted effect (indicated by "script:" prefix)
     if effect_kind.starts_with("script:") {
         let script_name = effect_kind.strip_prefix("script:").unwrap_or(effect_kind);
-        
-        // Validate script name is not empty
-        if script_name.is_empty() {
-            return None;
-        }
         
         return Some(Command::PushStack {
             item: StackItem {
@@ -129,13 +172,52 @@ fn effect_to_command(
         });
     }
 
+    let numeric_fields: &[(&str, &str)] = match effect_kind {
+        "damage" | "gain_life" => &[("amount", "i32")],
+        "draw" | "mill" | "discard" => &[("amount", "u32"), ("player", "u8")],
+        "pump" => &[("power", "i32"), ("toughness", "i32")],
+        "lose_life" | "set_life" => &[("amount", "i32"), ("player", "u8")],
+        "set_stats" => &[("card", "u32"), ("power", "i32"), ("toughness", "i32")],
+        "grant_keyword" | "remove_keyword" | "move_card" => &[("card", "u32")],
+        "gain_resource" | "spend_resource" | "set_resource" =>
+            &[("player", "u8"), ("amount", "i32")],
+        "add_counter" | "remove_counter" => &[("card", "u32"), ("amount", "i32")],
+        "create_token" => &[("player", "u8")],
+        _ => &[],
+    };
+    for (field, kind) in numeric_fields {
+        if let Some(value) = params.get(*field) {
+            let valid = match *kind {
+                "u8" => value.parse::<u8>().is_ok(),
+                "u32" => value.parse::<u32>().is_ok(),
+                _ => value.parse::<i32>().is_ok(),
+            };
+            if !valid {
+                let message = Box::leak(format!(
+                    "invalid parameter '{}' value '{}' for effect '{}'", field, value, effect_kind
+                ).into_boxed_str());
+                return Some(Command::PushStack {
+                    item: StackItem {
+                        id,
+                        source: Some(source),
+                        controller,
+                        effect: EffectRef::Builtin(message),
+                    },
+                });
+            }
+        }
+    }
+
     match effect_kind {
         "damage" => {
             let amount = params.get("amount")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(1);
             
-            let effect_str = Box::leak(format!("damage_{}", amount).into_boxed_str());
+            let target = params.get("target")
+                .map(|value| format!("_target_{}", value))
+                .unwrap_or_default();
+            let effect_str = Box::leak(format!("damage_{}{}", amount, target).into_boxed_str());
             
             Some(Command::PushStack {
                 item: StackItem {
@@ -146,12 +228,15 @@ fn effect_to_command(
                 },
             })
         }
-        "draw" => {
+        "draw" | "mill" | "discard" => {
             let amount = params.get("amount")
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(1);
             
-            let effect_str = Box::leak(format!("draw_{}", amount).into_boxed_str());
+            let player = params.get("player")
+                .map(|value| format!("_player_{}", value))
+                .unwrap_or_default();
+            let effect_str = Box::leak(format!("{}_{}{}", effect_kind, amount, player).into_boxed_str());
             
             Some(Command::PushStack {
                 item: StackItem {
@@ -266,7 +351,14 @@ fn effect_to_command(
                 .unwrap_or(source.0);
             
             if keyword.is_empty() {
-                return None;
+                return Some(Command::PushStack {
+                    item: StackItem {
+                        id,
+                        source: Some(source),
+                        controller,
+                        effect: EffectRef::Builtin("grant_keyword_missing_keyword"),
+                    },
+                });
             }
             
             let effect_str = Box::leak(format!("grant_keyword_{}_{}", card, keyword).into_boxed_str());
@@ -289,7 +381,14 @@ fn effect_to_command(
                 .unwrap_or(source.0);
             
             if keyword.is_empty() {
-                return None;
+                return Some(Command::PushStack {
+                    item: StackItem {
+                        id,
+                        source: Some(source),
+                        controller,
+                        effect: EffectRef::Builtin("remove_keyword_missing_keyword"),
+                    },
+                });
             }
             
             let effect_str = Box::leak(format!("remove_keyword_{}_{}", card, keyword).into_boxed_str());
@@ -457,10 +556,14 @@ fn effect_to_command(
                 },
             })
         }
-        _ => {
-            // Unknown effect type - skip
-            None
-        }
+        _ => Some(Command::PushStack {
+            item: StackItem {
+                id,
+                source: Some(source),
+                controller,
+                effect: EffectRef::Builtin(Box::leak(effect_kind.to_string().into_boxed_str())),
+            },
+        }),
     }
 }
 

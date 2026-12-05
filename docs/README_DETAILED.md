@@ -278,7 +278,7 @@ script_path = "scripts/fireball.rhai"  # Reference script in scripts/ directory
 ```
 
 ```rust
-use cardinal::{load_game_config, CardSource};
+use cardinal_kernel::{load_game_config, CardSource};
 
 // Explicit loading
 let sources = vec![CardSource::File("./cards.toml".into())];
@@ -322,7 +322,7 @@ target = "opponent"
 ```
 
 ```rust
-use cardinal::{load_game_config, CardSource};
+use cardinal_kernel::{load_game_config, CardSource};
 
 // Explicit directory
 let sources = vec![CardSource::Directory("./cards".into())];
@@ -337,7 +337,7 @@ let ruleset = load_game_config("./rules.toml", None)?;
 Distribute cards as compressed archives:
 
 ```rust
-use cardinal::{load_game_config, CardSource};
+use cardinal_kernel::{load_game_config, CardSource};
 
 let sources = vec![CardSource::Pack("./expansions/set1.ccpack".into())];
 let ruleset = load_game_config("./rules.toml", Some(sources))?;
@@ -348,7 +348,7 @@ let ruleset = load_game_config("./rules.toml", Some(sources))?;
 When you explicitly specify sources, you can combine methods. However, for typical projects, use **either** `cards.toml` **or** `cards/` directory:
 
 ```rust
-use cardinal::{load_game_config, CardSource};
+use cardinal_kernel::{load_game_config, CardSource};
 
 // Advanced: Explicitly combine base cards + expansion pack
 let sources = vec![
@@ -475,22 +475,25 @@ cargo run --bin cardinal-cli
 ### In Your Own Rust Project
 ```toml
 [dependencies]
-cardinal = { path = "../path/to/cardinal/crates/cardinal" }
+cardinal-kernel = "0.1.1"
 ```
 
 ```rust
-use cardinal::{GameEngine, Action, PlayerId};
+use cardinal_kernel::{
+    initialize_game, load_game_config, Action, EngineError, GameEngine, GameState,
+};
 
-let engine = GameEngine::new_from_file("rules.toml", seed)?;
-engine.start_game(deck_0, deck_1)?;
+fn main() -> Result<(), EngineError> {
+    let rules = load_game_config("rules.toml", None)?;
+    let seed = 42;
+    let state = GameState::from_ruleset(&rules);
+    let state = initialize_game(state, &rules, seed);
+    let mut engine = GameEngine::new(rules, seed, state);
 
-loop {
-    let action = get_player_input();
-    let result = engine.apply_action(player_id, action)?;
-    
-    for event in &result.events {
-        display_event(event);
-    }
+    let player = engine.state.turn.priority_player;
+    let result = engine.apply_action(player, Action::PassPriority)?;
+    let _events = result.events; // Process these events in your frontend.
+    Ok(())
 }
 ```
 

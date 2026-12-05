@@ -83,7 +83,7 @@ pub fn apply(engine: &mut GameEngine, player: PlayerId, action: Action) -> Resul
             ];
             
             // Commit commands to state and collect events
-            let mut events = crate::engine::events::commit_commands(&mut engine.state, &commands);
+            let mut events = engine.commit_commands(&commands)?;
             
             // Add the CardPlayed event
             let card_played_event = Event::CardPlayed { player, card };
@@ -91,7 +91,7 @@ pub fn apply(engine: &mut GameEngine, player: PlayerId, action: Action) -> Resul
             
             // Evaluate triggers from CardPlayed event
             let trigger_commands = crate::engine::triggers::evaluate_triggers(engine, &card_played_event);
-            let trigger_events = crate::engine::events::commit_commands(&mut engine.state, &trigger_commands);
+            let trigger_events = engine.commit_commands(&trigger_commands)?;
             events.extend(trigger_events);
             
             // Evaluate triggers from CardMoved events (extract them first to avoid borrow issues)
@@ -102,24 +102,14 @@ pub fn apply(engine: &mut GameEngine, player: PlayerId, action: Action) -> Resul
             
             for event in card_moved_events {
                 let trigger_commands = crate::engine::triggers::evaluate_triggers(engine, &event);
-                let trigger_events = crate::engine::events::commit_commands(&mut engine.state, &trigger_commands);
+                let trigger_events = engine.commit_commands(&trigger_commands)?;
                 events.extend(trigger_events);
             }
             
             Ok(events)
         }
         Action::ChooseTarget { choice_id: _, target: _ } => {
-            // Clear the pending choice and emit appropriate event
-            // For now, just remove the choice without applying effects
-            // (effect handling will be part of the trigger system)
-            engine.state.pending_choice = None;
-            
-            // In a full implementation, this would:
-            // 1. Validate the target against the choice's allowed targets
-            // 2. Generate commands based on the effect
-            // 3. Apply those commands
-            
-            Ok(vec![])
+            Err(CardinalError("Target choice resolution is not implemented".to_string()))
         }
     }
 }

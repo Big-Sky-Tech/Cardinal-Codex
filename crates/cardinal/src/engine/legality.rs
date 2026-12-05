@@ -18,6 +18,14 @@ pub fn validate(engine: &GameEngine, player: PlayerId, action: &Action) -> Resul
         return Err(CardinalError("Game has ended".to_string()));
     }
 
+    if !engine.state.players.iter().any(|candidate| candidate.id == player) {
+        return Err(CardinalError(format!("Player {} does not exist", player.0)));
+    }
+
+    if engine.state.pending_choice.is_some() && !matches!(action, Action::ChooseTarget { .. }) {
+        return Err(CardinalError("A player choice is pending".to_string()));
+    }
+
     // Check action-specific permissions
     match action {
         Action::PassPriority => {
@@ -87,9 +95,10 @@ pub fn validate(engine: &GameEngine, player: PlayerId, action: &Action) -> Resul
             Ok(())
         }
         Action::ChooseTarget { choice_id, target: _ } => {
-            // ChooseTarget is only valid if there's a pending choice with matching ID
             match &engine.state.pending_choice {
-                Some(choice) if choice.id == *choice_id => Ok(()),
+                Some(choice) if choice.id == *choice_id => Err(CardinalError(
+                    "Target choice resolution is not implemented".to_string()
+                )),
                 Some(choice) => Err(CardinalError(format!(
                     "Choice ID mismatch: expected {}, got {}",
                     choice.id, choice_id

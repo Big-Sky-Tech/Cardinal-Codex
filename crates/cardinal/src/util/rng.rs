@@ -1,6 +1,7 @@
 use rand::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 
+#[derive(Clone)]
 pub struct GameRng {
     rng: Pcg64,
 }
@@ -17,5 +18,12 @@ impl GameRng {
         rand::distributions::Standard: rand::distributions::Distribution<T>,
     {
         self.rng.r#gen()
+    }
+
+    pub fn shuffle<T>(&mut self, values: &mut [T]) {
+        for i in (1..values.len()).rev() {
+            let j = self.generate::<u32>() as usize % (i + 1);
+            values.swap(i, j);
+        }
     }
 }

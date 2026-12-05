@@ -53,7 +53,7 @@ impl RhaiEngine {
         });
         
         // Helper: lose_life(player: i32, amount: i32) -> Dynamic
-        /// Loss of life (doesn't trigger damage effects, unlike deal_damage)
+        // Both damage and life loss currently translate to ChangeLife.
         engine.register_fn("lose_life", |player: i32, amount: i32| {
             let mut map = rhai::Map::new();
             map.insert("type".into(), Dynamic::from("lose_life"));
@@ -96,7 +96,7 @@ impl RhaiEngine {
         });
         
         // Helper: discard_cards(player: i32, count: i32) -> Dynamic
-        // Move cards from hand to graveyard
+        // Execution rejects this until an explicit card choice is supported.
         engine.register_fn("discard_cards", |player: i32, count: i32| {
             let mut map = rhai::Map::new();
             map.insert("type".into(), Dynamic::from("discard"));
@@ -131,6 +131,7 @@ impl RhaiEngine {
         // ==============================================
         
         // Helper: pump_creature(card: i32, power: i32, toughness: i32) -> Dynamic
+        // Execution rejects this until pump duration is represented.
         engine.register_fn("pump_creature", |card: i32, power: i32, toughness: i32| {
             let mut map = rhai::Map::new();
             map.insert("type".into(), Dynamic::from("pump"));
@@ -239,7 +240,7 @@ impl RhaiEngine {
         // ==============================================
         
         // Helper: create_token(player: i32, token_type: &str, zone: &str) -> Dynamic
-        // Create a token card in a specified zone
+        // Execution rejects this until token identity is represented in state.
         engine.register_fn("create_token", |player: i32, token_type: &str, zone: &str| {
             let mut map = rhai::Map::new();
             map.insert("type".into(), Dynamic::from("create_token"));
@@ -280,8 +281,7 @@ impl RhaiEngine {
         // ==============================================
         
         // Helper: bolt(target: i32, damage: i32) -> Dynamic
-        /// Common TCG pattern: simple direct damage
-        /// Note: Intentionally aliases deal_damage for familiar terminology
+        // Intentionally aliases deal_damage for familiar terminology.
         engine.register_fn("bolt", |target: i32, damage: i32| {
             let mut map = rhai::Map::new();
             map.insert("type".into(), Dynamic::from("damage"));
@@ -334,6 +334,16 @@ impl RhaiEngine {
     /// Execute a card script's ability
     /// Returns a list of effect descriptions as Dynamic values
     pub fn execute_ability(&self, card_id: &str, context: ScriptContext) -> Result<Vec<Dynamic>, CardinalError> {
+        let source = Some(context.source_card);
+        self.execute_ability_with_source(card_id, context, source)
+    }
+
+    pub(crate) fn execute_ability_with_source(
+        &self,
+        card_id: &str,
+        context: ScriptContext,
+        source: Option<u32>,
+    ) -> Result<Vec<Dynamic>, CardinalError> {
         let ast = self.scripts.get(card_id)
             .ok_or_else(|| CardinalError(format!("No script registered for card {}", card_id)))?;
         
@@ -341,14 +351,22 @@ impl RhaiEngine {
         
         // Pass context to script
         scope.push("controller", context.controller as i32);
-        scope.push("source_card", context.source_card as i32);
+        if let Some(source) = source {
+            let source = i32::try_from(source).map_err(|_| CardinalError(format!(
+                "Script '{}' source card id {} is out of Rhai integer range", card_id, source
+            )))?;
+            scope.push("source_card", source);
+        }
         
         // Pass optional context fields if available
         if let Some(active) = context.active_player {
             scope.push("active_player", active as i32);
         }
         if let Some(turn) = context.turn_number {
-            scope.push("turn_number", turn as i32);
+            let turn = i32::try_from(turn).map_err(|_| CardinalError(format!(
+                "Script '{}' turn number {} is out of Rhai integer range", card_id, turn
+            )))?;
+            scope.push("turn_number", turn);
         }
         if let Some(ref phase) = context.phase {
             scope.push("phase", phase.clone());

@@ -52,5 +52,6 @@ pub fn evaluate_triggers(
         }
     }
 
+    engine.reserve_stack_ids_through(next_stack_id);
     commands
 }

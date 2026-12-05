@@ -23,6 +23,15 @@ use crate::pack::load_pack;
 /// # Returns
 /// A vector of CardDef structs
 pub fn load_cards_from_dir<P: AsRef<Path>>(cards_dir: P) -> Result<Vec<CardDef>> {
+    Ok(load_cards_from_dir_with_paths(cards_dir)?
+        .into_iter()
+        .map(|(card, _)| card)
+        .collect())
+}
+
+pub(crate) fn load_cards_from_dir_with_paths<P: AsRef<Path>>(
+    cards_dir: P,
+) -> Result<Vec<(CardDef, PathBuf)>> {
     let cards_dir = cards_dir.as_ref();
     
     if !cards_dir.exists() {
@@ -63,15 +72,15 @@ pub fn load_cards_from_dir<P: AsRef<Path>>(cards_dir: P) -> Result<Vec<CardDef>>
         let card: CardDef = toml::from_str(&content)
             .with_context(|| format!("Failed to parse card file: {}", path.display()))?;
         
-        cards.push(card);
+        cards.push((card, path.to_path_buf()));
     }
 
     Ok(cards)
 }
 
-/// Load card definitions from a single TOML file containing a [[cards]] array
+/// Load card definitions from a single TOML file containing a `[[cards]]` array
 ///
-/// This function loads multiple cards from a single TOML file that uses the [[cards]] array format.
+/// This function loads multiple cards from a single TOML file that uses the `[[cards]]` array format.
 /// This is useful for loading a cards.toml file or similar.
 ///
 /// # Arguments
@@ -162,6 +171,15 @@ pub fn load_cards_from_sources(sources: &[CardSource]) -> Result<Vec<CardDef>> {
     let mut all_cards = Vec::new();
 
     for source in sources {
+        let (path, directory) = match source {
+            CardSource::File(path) | CardSource::Pack(path) => (path, false),
+            CardSource::Directory(path) => (path, true),
+        };
+        let metadata = std::fs::metadata(path)
+            .with_context(|| format!("Cannot access card source '{}'", path.display()))?;
+        if (directory && !metadata.is_dir()) || (!directory && !metadata.is_file()) {
+            anyhow::bail!("Card source '{}' is not a {}", path.display(), if directory { "directory" } else { "file" });
+        }
         let cards = match source {
             CardSource::File(path) => load_cards_from_file(path)?,
             CardSource::Directory(path) => load_cards_from_dir(path)?,
@@ -176,7 +194,7 @@ pub fn load_cards_from_sources(sources: &[CardSource]) -> Result<Vec<CardDef>> {
 /// Enum representing different sources of card definitions
 #[derive(Debug, Clone)]
 pub enum CardSource {
-    /// Load cards from a single TOML file containing a [[cards]] array
+    /// Load cards from a single TOML file containing a `[[cards]]` array
     File(PathBuf),
     /// Load cards from a directory containing .toml files
     Directory(PathBuf),

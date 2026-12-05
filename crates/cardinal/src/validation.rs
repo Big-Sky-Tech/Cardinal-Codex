@@ -10,12 +10,14 @@
 //! identify and fix issues.
 
 use anyhow::{Context, Result};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 
-use crate::rules::schema::{Ruleset, CardDef};
-use crate::rules::card_loader::{load_cards_from_dir, load_cards_from_file, validate_unique_card_ids};
 use crate::pack::metadata::PackMeta;
+use crate::rules::card_loader::{
+    load_cards_from_dir_with_paths, load_cards_from_file, validate_unique_card_ids,
+};
+use crate::rules::schema::{CardDef, Ruleset};
 
 /// Validation result with detailed diagnostics
 #[derive(Debug)]
@@ -58,6 +60,24 @@ impl Default for ValidationResult {
     }
 }
 
+fn diagnostic(path: &Path, field: &str, message: impl std::fmt::Display) -> String {
+    format!("{} ({}: {})", message, path.display(), field)
+}
+
+fn duplicate_card_diagnostic(cards: &[CardDef], locations: &[String]) -> Option<String> {
+    let error = validate_unique_card_ids(cards).err()?;
+    let mut seen = HashMap::new();
+    for (index, card) in cards.iter().enumerate() {
+        if let Some(first) = seen.insert(&card.id, index) {
+            return Some(format!(
+                "Card ID validation failed: {} ({} and {})",
+                error, locations[first], locations[index]
+            ));
+        }
+    }
+    None
+}
+
 /// Validate a rules.toml file
 pub fn validate_rules<P: AsRef<Path>>(path: P) -> Result<ValidationResult> {
     let path = path.as_ref();
@@ -76,52 +96,92 @@ pub fn validate_rules<P: AsRef<Path>>(path: P) -> Result<ValidationResult> {
     let ruleset: Ruleset = match toml::from_str(&content) {
         Ok(r) => r,
         Err(e) => {
-            result.add_error(format!("Failed to parse rules TOML: {}", e));
+            result.add_error(format!(
+                "Failed to parse rules TOML ({}): {}",
+                path.display(),
+                e
+            ));
             return Ok(result);
         }
     };
 
     // Validate game metadata
     if ruleset.game.name.is_empty() {
-        result.add_error("Game name cannot be empty".to_string());
+        result.add_error(diagnostic(path, "game.name", "Game name cannot be empty"));
     }
 
     // Validate phases
     if ruleset.turn.phases.is_empty() {
-        result.add_error("At least one phase must be defined".to_string());
+        result.add_error(diagnostic(
+            path,
+            "turn.phases",
+            "At least one phase must be defined",
+        ));
     } else {
-        let mut phase_ids = HashSet::new();
-        for phase in &ruleset.turn.phases {
+        let mut phase_ids = HashMap::new();
+        for (index, phase) in ruleset.turn.phases.iter().enumerate() {
             if phase.id.is_empty() {
-                result.add_error("Phase ID cannot be empty".to_string());
+                result.add_error(diagnostic(
+                    path,
+                    &format!("turn.phases[{}].id", index),
+                    "Phase ID cannot be empty",
+                ));
             }
-            if !phase_ids.insert(&phase.id) {
-                result.add_error(format!("Duplicate phase ID: {}", phase.id));
+            if let Some(first) = phase_ids.get(&phase.id) {
+                result.add_error(diagnostic(
+                    path,
+                    &format!("turn.phases[{}].id and turn.phases[{}].id", first, index),
+                    format!("Duplicate phase ID: {}", phase.id),
+                ));
+            } else {
+                phase_ids.insert(&phase.id, index);
             }
             if phase.steps.is_empty() {
-                result.add_warning(format!("Phase '{}' has no steps", phase.id));
+                result.add_warning(diagnostic(
+                    path,
+                    &format!("turn.phases[{}].steps", index),
+                    format!("Phase '{}' has no steps", phase.id),
+                ));
             }
         }
     }
 
     // Validate zones
     if ruleset.zones.is_empty() {
-        result.add_error("At least one zone must be defined".to_string());
+        result.add_error(diagnostic(
+            path,
+            "zones",
+            "At least one zone must be defined",
+        ));
     } else {
-        let mut zone_ids = HashSet::new();
-        for zone in &ruleset.zones {
+        let mut zone_ids = HashMap::new();
+        for (index, zone) in ruleset.zones.iter().enumerate() {
             if zone.id.is_empty() {
-                result.add_error("Zone ID cannot be empty".to_string());
+                result.add_error(diagnostic(
+                    path,
+                    &format!("zones[{}].id", index),
+                    "Zone ID cannot be empty",
+                ));
             }
-            if !zone_ids.insert(&zone.id) {
-                result.add_error(format!("Duplicate zone ID: {}", zone.id));
+            if let Some(first) = zone_ids.get(&zone.id) {
+                result.add_error(diagnostic(
+                    path,
+                    &format!("zones[{}].id and zones[{}].id", first, index),
+                    format!("Duplicate zone ID: {}", zone.id),
+                ));
+            } else {
+                zone_ids.insert(&zone.id, index);
             }
         }
     }
 
     // Validate starting life
     if ruleset.players.starting_life == 0 {
-        result.add_warning("Starting life is 0".to_string());
+        result.add_warning(diagnostic(
+            path,
+            "players.starting_life",
+            "Starting life is 0",
+        ));
     }
 
     Ok(result)
@@ -145,22 +205,26 @@ pub fn validate_card<P: AsRef<Path>>(path: P) -> Result<ValidationResult> {
     let card: CardDef = match toml::from_str(&content) {
         Ok(c) => c,
         Err(e) => {
-            result.add_error(format!("Failed to parse card TOML: {}", e));
+            result.add_error(format!(
+                "Failed to parse card TOML ({}): {}",
+                path.display(),
+                e
+            ));
             return Ok(result);
         }
     };
 
     // Validate card fields
     if card.id.is_empty() {
-        result.add_error("Card ID cannot be empty".to_string());
+        result.add_error(diagnostic(path, "id", "Card ID cannot be empty"));
     }
 
     if card.name.is_empty() {
-        result.add_error("Card name cannot be empty".to_string());
+        result.add_error(diagnostic(path, "name", "Card name cannot be empty"));
     }
 
     if card.card_type.is_empty() {
-        result.add_error("Card type cannot be empty".to_string());
+        result.add_error(diagnostic(path, "card_type", "Card type cannot be empty"));
     }
 
     // Note: Card types are config-driven in Cardinal, so we don't validate against
@@ -179,11 +243,15 @@ pub fn validate_card<P: AsRef<Path>>(path: P) -> Result<ValidationResult> {
                         .unwrap_or_else(|| full_script_path.clone());
                     
                     if !alt_script_path.exists() {
-                        result.add_warning(format!(
-                            "Script file not found: {} (checked {} and {})",
-                            script_path,
-                            full_script_path.display(),
-                            alt_script_path.display()
+                        result.add_warning(diagnostic(
+                            path,
+                            "script_path",
+                            format!(
+                                "Script file not found: {} (checked {} and {})",
+                                script_path,
+                                full_script_path.display(),
+                                alt_script_path.display()
+                            ),
                         ));
                     }
                 }
@@ -211,31 +279,44 @@ pub fn validate_cards_dir<P: AsRef<Path>>(path: P) -> Result<ValidationResult> {
     }
 
     // Load cards from directory
-    let cards = match load_cards_from_dir(path) {
+    let loaded_cards = match load_cards_from_dir_with_paths(path) {
         Ok(c) => c,
         Err(e) => {
-            result.add_error(format!("Failed to load cards: {}", e));
+            result.add_error(format!("Failed to load cards: {:#}", e));
             return Ok(result);
         }
     };
 
+    let (cards, paths): (Vec<_>, Vec<_>) = loaded_cards.into_iter().unzip();
     if cards.is_empty() {
-        result.add_warning("No card files found in directory".to_string());
+        result.add_warning(format!("No card files found in directory: {}", path.display()));
         return Ok(result);
     }
 
     // Validate unique IDs
-    if let Err(e) = validate_unique_card_ids(&cards) {
-        result.add_error(format!("Card ID validation failed: {}", e));
+    let locations: Vec<_> = paths
+        .iter()
+        .map(|path| format!("{}: id", path.display()))
+        .collect();
+    if let Some(error) = duplicate_card_diagnostic(&cards, &locations) {
+        result.add_error(error);
     }
 
     // Validate each card
-    for card in &cards {
+    for (card, path) in cards.iter().zip(&paths) {
         if card.id.is_empty() {
-            result.add_error(format!("Card '{}' has empty ID", card.name));
+            result.add_error(diagnostic(
+                path,
+                "id",
+                format!("Card '{}' has empty ID", card.name),
+            ));
         }
         if card.name.is_empty() {
-            result.add_error(format!("Card with ID '{}' has empty name", card.id));
+            result.add_error(diagnostic(
+                path,
+                "name",
+                format!("Card with ID '{}' has empty name", card.id),
+            ));
         }
     }
 
@@ -257,19 +338,22 @@ pub fn validate_cards_file<P: AsRef<Path>>(path: P) -> Result<ValidationResult> 
     let cards = match load_cards_from_file(path) {
         Ok(c) => c,
         Err(e) => {
-            result.add_error(format!("Failed to load cards: {}", e));
+            result.add_error(format!("Failed to load cards: {:#}", e));
             return Ok(result);
         }
     };
 
     if cards.is_empty() {
-        result.add_warning("No cards defined in file".to_string());
+        result.add_warning(format!("No cards defined in file: {}", path.display()));
         return Ok(result);
     }
 
     // Validate unique IDs
-    if let Err(e) = validate_unique_card_ids(&cards) {
-        result.add_error(format!("Card ID validation failed: {}", e));
+    let locations: Vec<_> = (0..cards.len())
+        .map(|index| format!("{}: cards[{}].id", path.display(), index))
+        .collect();
+    if let Some(error) = duplicate_card_diagnostic(&cards, &locations) {
+        result.add_error(error);
     }
 
     Ok(result)
@@ -334,18 +418,22 @@ pub fn validate_pack<P: AsRef<Path>>(path: P) -> Result<ValidationResult> {
     let pack_meta: PackMeta = match toml::from_str(&pack_content) {
         Ok(p) => p,
         Err(e) => {
-            result.add_error(format!("Failed to parse pack.toml: {}", e));
+            result.add_error(format!(
+                "Failed to parse pack.toml ({}): {}",
+                pack_toml_path.display(),
+                e
+            ));
             return Ok(result);
         }
     };
 
     // Validate pack metadata
     if pack_meta.pack_id.is_empty() {
-        result.add_error("pack_id cannot be empty".to_string());
+        result.add_error(diagnostic(&pack_toml_path, "pack_id", "pack_id cannot be empty"));
     }
 
     if pack_meta.version.is_empty() {
-        result.add_error("version cannot be empty".to_string());
+        result.add_error(diagnostic(&pack_toml_path, "version", "version cannot be empty"));
     }
 
     // Check for cards directory
@@ -425,6 +513,163 @@ pub fn print_validation_result(result: &ValidationResult, context: &str) {
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/validation-diagnostics")
+                .join(format!("{}-{}", name, std::process::id()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn diagnostics_rules_include_fields_and_duplicate_locations() {
+        let dir = TestDir::new("rules");
+        let path = dir.0.join("rules.toml");
+        let mut rules: Ruleset =
+            toml::from_str(include_str!("../../../examples/rules_example.toml")).unwrap();
+        rules.game.name.clear();
+        rules.players.starting_life = 0;
+        rules.turn.phases[1].id = rules.turn.phases[0].id.clone();
+        rules.turn.phases[0].steps.clear();
+        rules.zones[1].id = rules.zones[0].id.clone();
+        fs::write(&path, toml::to_string(&rules).unwrap()).unwrap();
+
+        let result = validate_rules(&path).unwrap();
+        assert!(!result.is_valid);
+        for field in [
+            "game.name",
+            "turn.phases[0].id and turn.phases[1].id",
+            "zones[0].id and zones[1].id",
+        ] {
+            assert!(
+                result.errors.iter().any(|e| e.contains(field)
+                    && e.contains(&path.display().to_string())),
+                "{field}: {:?}",
+                result.errors
+            );
+        }
+        for field in ["turn.phases[0].steps", "players.starting_life"] {
+            assert!(
+                result.warnings.iter().any(|e| e.contains(field)
+                    && e.contains(&path.display().to_string())),
+                "{field}: {:?}",
+                result.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn diagnostics_card_and_pack_fields_include_paths() {
+        let dir = TestDir::new("card-pack");
+        let card = dir.0.join("card.toml");
+        fs::write(
+            &card,
+            "id = \"\"\nname = \"\"\ncard_type = \"\"\nscript_path = \"missing.rhai\"\n",
+        )
+        .unwrap();
+        let result = validate_card(&card).unwrap();
+        for field in ["id", "name", "card_type"] {
+            assert!(
+                result.errors.iter().any(|e| e.contains(&format!("{}: {}", card.display(), field))),
+                "{field}: {:?}",
+                result.errors
+            );
+        }
+        assert!(result.warnings[0].contains(&format!("{}: script_path", card.display())));
+
+        let pack = dir.0.join("pack.toml");
+        fs::write(&pack, "pack_id = \"\"\nversion = \"\"\n").unwrap();
+        let result = validate_pack(&dir.0).unwrap();
+        for field in ["pack_id", "version"] {
+            assert!(result.errors.iter().any(|e| {
+                e.contains(&format!("{}: {}", pack.display(), field))
+            }));
+        }
+    }
+
+    #[test]
+    fn diagnostics_card_sources_and_parse_causes() {
+        let dir = TestDir::new("sources");
+        let cards_dir = dir.0.join("cards");
+        fs::create_dir_all(&cards_dir).unwrap();
+        let first = cards_dir.join("first.toml");
+        let second = cards_dir.join("second.toml");
+        fs::write(&first, "id = \"same\"\nname = \"First\"\ncard_type = \"x\"\n").unwrap();
+        fs::write(&second, "id = \"same\"\nname = \"Second\"\ncard_type = \"x\"\n").unwrap();
+        let result = validate_cards_dir(&cards_dir).unwrap();
+        assert_eq!(result.errors.len(), 1);
+        assert!(result.errors[0].contains(&format!("{}: id", first.display())));
+        assert!(result.errors[0].contains(&format!("{}: id", second.display())));
+
+        fs::write(&second, "id = \"\"\nname = \"\"\ncard_type = \"x\"\n").unwrap();
+        let result = validate_cards_dir(&cards_dir).unwrap();
+        assert!(result.errors.iter().any(|e| e.contains(&format!("{}: id", second.display()))));
+        assert!(result.errors.iter().any(|e| e.contains(&format!("{}: name", second.display()))));
+
+        fs::write(&second, "id = 42\nname = \"Bad\"\ncard_type = \"x\"\n").unwrap();
+        let result = validate_cards_dir(&cards_dir).unwrap();
+        assert!(result.errors[0].contains(&second.display().to_string()));
+        assert!(result.errors[0].contains("invalid type"), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn diagnostics_cards_file_duplicate_and_parse_error() {
+        let dir = TestDir::new("cards-file");
+        let path = dir.0.join("cards.toml");
+        fs::write(
+            &path,
+            "[[cards]]\nid = \"same\"\nname = \"First\"\ncard_type = \"x\"\n\
+             [[cards]]\nid = \"same\"\nname = \"Second\"\ncard_type = \"x\"\n",
+        )
+        .unwrap();
+        let result = validate_cards_file(&path).unwrap();
+        assert!(result.errors[0].contains(&format!("{}: cards[0].id", path.display())));
+        assert!(result.errors[0].contains(&format!("{}: cards[1].id", path.display())));
+
+        fs::write(&path, "[[cards]]\nid = 42\nname = \"Bad\"\ncard_type = \"x\"\n").unwrap();
+        let result = validate_cards_file(&path).unwrap();
+        assert!(result.errors[0].contains(&path.display().to_string()));
+        assert!(result.errors[0].contains("invalid type"), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn diagnostics_parse_errors_and_valid_cards_keep_behavior() {
+        let dir = TestDir::new("parse");
+        let rules = dir.0.join("rules.toml");
+        let card = dir.0.join("card.toml");
+        let pack = dir.0.join("pack.toml");
+        for path in [&rules, &card, &pack] {
+            fs::write(path, "invalid = [").unwrap();
+        }
+        let results = [
+            (validate_rules(&rules).unwrap(), &rules),
+            (validate_card(&card).unwrap(), &card),
+            (validate_pack(&dir.0).unwrap(), &pack),
+        ];
+        for (result, path) in results {
+            assert!(!result.is_valid);
+            assert!(result.errors[0].contains(&path.display().to_string()));
+            assert!(result.errors[0].contains("TOML parse error"));
+        }
+
+        fs::write(&card, "id = \"valid\"\nname = \"Valid\"\ncard_type = \"x\"\n").unwrap();
+        let result = validate_card(&card).unwrap();
+        assert!(result.is_valid);
+        assert!(result.errors.is_empty());
+        assert!(result.warnings.is_empty());
+    }
 
     #[test]
     fn test_validate_rules_missing_file() {

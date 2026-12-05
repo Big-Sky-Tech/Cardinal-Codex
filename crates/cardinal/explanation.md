@@ -65,30 +65,21 @@ This keeps “data model” separate from “engine logic” and separate from �
 
 ---
 
-## The minimal API surface you want
+## Current public API
 
-### Public types (stable-ish)
+The package is named `cardinal-kernel` and its Rust crate name is
+`cardinal_kernel`. The current engine setup and action API is:
 
-* `GameEngine`
-* `GameState` (or `PublicStateView` + `PlayerView`)
-* `Action`
-* `Event`
-* `LegalityError` / `EngineError`
-* `PendingChoice` (for “engine needs player input now”)
+* `GameState::from_ruleset(&rules) -> GameState`
+* `initialize_game(state, &rules, seed) -> GameState`
+* `GameEngine::new(rules, seed, initial_state) -> GameEngine`
+* `GameEngine::from_ruleset(rules, seed) -> GameEngine`
+* `GameEngine::apply_action(&mut self, player, action) -> Result<StepResult, EngineError>`
+* `StepResult` contains `events: Vec<Event>`
 
-### Public functions
-
-* `GameEngine::new(rules: Ruleset, seed: u64) -> Self`
-* `engine.start_game(setup: GameSetup) -> EngineResult`
-* `engine.player_view(player_id) -> PlayerView`
-* `engine.legal_actions(player_id) -> Vec<Action>`
-* `engine.apply_action(player_id, action) -> StepResult`
-
-Where `StepResult` includes:
-
-* new state snapshot info (or just keep state in engine)
-* `events: Vec<Event>`
-* `pending_choice: Option<PendingChoice>` (if more input needed)
+`GameEngine::new_from_file`, `start_game`, `player_view`, and `GameSetup` are
+not part of the current API. See the [library integration guide](README.md) for
+a complete example.
 
 ---
 
