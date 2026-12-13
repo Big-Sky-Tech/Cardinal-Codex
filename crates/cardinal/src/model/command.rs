@@ -3,6 +3,7 @@ use crate::ids::{CardId, PlayerId, ZoneId};
 #[derive(Debug, Clone)]
 pub enum Command {
     MoveCard { card: CardId, from: ZoneId, to: ZoneId },
+    DrawCards { player: PlayerId, count: u32 },
     ChangeLife { player: PlayerId, delta: i32 },
     SetLife { player: PlayerId, amount: i32 },
     PushStack { item: StackItem },
@@ -33,12 +34,16 @@ pub struct StackItem {
 #[derive(Debug, Clone)]
 pub enum EffectRef {
     Builtin(&'static str),
+    ConfiguredBuiltin(String),
+    TargetedDamage { amount: i32 },
     Scripted(String), // mod-defined
 }
 
 #[derive(Debug, Clone)]
 pub struct PendingChoice {
     pub id: u32,
+    pub player: PlayerId,
+    pub stack_item_id: Option<u32>,
     pub prompt: String,
     pub kind: ChoiceKind,
 }

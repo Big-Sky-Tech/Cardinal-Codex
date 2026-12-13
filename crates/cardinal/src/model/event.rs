@@ -1,16 +1,21 @@
 use crate::ids::{CardId, PlayerId, ZoneId, PhaseId, StepId};
+use crate::model::action::TargetRef;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     PhaseAdvanced { phase: PhaseId, step: StepId },
     PriorityPassed { by: PlayerId },
     CardMoved { card: CardId, from: ZoneId, to: ZoneId },
+    DrawFromEmptyDeck { player: PlayerId },
     CardPlayed { player: PlayerId, card: CardId },
     LifeChanged { player: PlayerId, delta: i32 },
     LifeSet { player: PlayerId, amount: i32 },
     StackPushed { item_id: u32 },
     StackResolved { item_id: u32 },
+    StackFailed { item_id: u32, reason: String },
+    CommandFailed { reason: String },
     ChoiceRequested { choice_id: u32, player: PlayerId },
+    ChoiceResolved { choice_id: u32, target: TargetRef },
     GameEnded { winner: Option<PlayerId>, reason: String },
     ZoneShuffled { zone: ZoneId },
     StatsModified { card: CardId, power: i32, toughness: i32 },

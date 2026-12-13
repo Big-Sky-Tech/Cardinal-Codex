@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
 use crate::{
     ids::CardId,
+    model::command::{Command, EffectRef, StackItem},
     rules::schema::{CardDef, Ruleset},
-    model::command::{Command, StackItem, EffectRef},
 };
+use std::collections::{HashMap, HashSet};
 
 /// Maps card IDs to their definitions for O(1) lookup during gameplay
 pub type CardRegistry = HashMap<u32, CardDef>;
@@ -11,27 +11,36 @@ pub type CardRegistry = HashMap<u32, CardDef>;
 /// Build a card registry from card definitions without validation
 pub fn build_registry(cards: &[CardDef]) -> CardRegistry {
     let mut registry = HashMap::new();
-    
-    for card_def in cards {
-        // Parse card ID as u32 if it's numeric, otherwise skip
-        if let Ok(card_id) = card_def.id.parse::<u32>() {
-            registry.insert(card_id, card_def.clone());
+    let mut authored = Vec::new();
+    for card in cards {
+        if let Ok(id) = card.id.parse::<u32>() {
+            registry.insert(id, card.clone());
+        } else {
+            authored.push(card);
         }
     }
-    
+
+    // Loaders can discover files in different orders. Reserve numeric IDs first
+    // and assign the remaining IDs in authored ID order.
+    authored.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut available = 1..=u32::MAX;
+    for card in authored {
+        if let Some(id) = available.find(|id| !registry.contains_key(id)) {
+            registry.insert(id, card.clone());
+        }
+    }
     registry
 }
 
 /// Build a card registry from card definitions with ruleset validation
 /// This validates that cards only reference keywords defined in the ruleset
-pub fn build_validated_registry(cards: &[CardDef], ruleset: &Ruleset) -> Result<CardRegistry, String> {
-    let mut registry = HashMap::new();
-    
+pub fn build_validated_registry(
+    cards: &[CardDef],
+    ruleset: &Ruleset,
+) -> Result<CardRegistry, String> {
     // Build set of valid keyword IDs from ruleset
-    let valid_keywords: HashSet<String> = ruleset.keywords.iter()
-        .map(|k| k.id.clone())
-        .collect();
-    
+    let valid_keywords: HashSet<String> = ruleset.keywords.iter().map(|k| k.id.clone()).collect();
+
     for card_def in cards {
         // Validate keywords - each keyword must exist in ruleset
         for keyword in &card_def.keywords {
@@ -39,28 +48,31 @@ pub fn build_validated_registry(cards: &[CardDef], ruleset: &Ruleset) -> Result<
                 let mut sorted_keywords: Vec<_> = valid_keywords.iter().collect();
                 sorted_keywords.sort();
                 let keyword_list = if sorted_keywords.len() > 10 {
-                    format!("{:?} and {} more", &sorted_keywords[..10], sorted_keywords.len() - 10)
+                    format!(
+                        "{:?} and {} more",
+                        &sorted_keywords[..10],
+                        sorted_keywords.len() - 10
+                    )
                 } else {
-                    format!("{}", sorted_keywords.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+                    format!(
+                        "{}",
+                        sorted_keywords
+                            .iter()
+                            .map(|s| s.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
                 };
-                
+
                 return Err(format!(
                     "Card '{}' (ID: {}) references undefined keyword '{}'. Valid keywords: {}",
-                    card_def.name,
-                    card_def.id,
-                    keyword,
-                    keyword_list
+                    card_def.name, card_def.id, keyword, keyword_list
                 ));
             }
         }
-        
-        // Parse card ID as u32 if it's numeric, otherwise skip
-        if let Ok(card_id) = card_def.id.parse::<u32>() {
-            registry.insert(card_id, card_def.clone());
-        }
     }
-    
-    Ok(registry)
+
+    Ok(build_registry(cards))
 }
 
 /// Get a card definition by ID
@@ -76,27 +88,40 @@ pub fn generate_ability_commands(
     registry: &CardRegistry,
     next_stack_id: &mut u32,
 ) -> Vec<Command> {
-    let mut commands = Vec::new();
-    
-    if let Some(card_def) = get_card(registry, card_id) {
-        for ability in &card_def.abilities {
-            // Only fire if the trigger matches
-            if ability.trigger == event_trigger {
-                // Generate a command for this ability effect
-                if let Some(cmd) = effect_to_command(
-                    card_id,
-                    &ability.effect,
-                    &ability.params,
-                    controller,
-                    next_stack_id,
-                ) {
-                    commands.push(cmd);
-                }
-            }
-        }
-    }
-    
-    commands
+    get_card(registry, card_id)
+        .map(|definition| {
+            commands_for_definition(
+                card_id,
+                event_trigger,
+                controller,
+                definition,
+                next_stack_id,
+            )
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn commands_for_definition(
+    card_id: CardId,
+    event_trigger: &str,
+    controller: crate::ids::PlayerId,
+    definition: &CardDef,
+    next_stack_id: &mut u32,
+) -> Vec<Command> {
+    definition
+        .abilities
+        .iter()
+        .filter(|ability| ability.trigger == event_trigger)
+        .map(|ability| {
+            effect_to_command(
+                card_id,
+                &ability.effect,
+                &ability.params,
+                controller,
+                next_stack_id,
+            )
+        })
+        .collect()
 }
 
 /// Convert a card ability effect into an engine Command
@@ -106,362 +131,230 @@ fn effect_to_command(
     params: &std::collections::HashMap<String, String>,
     controller: crate::ids::PlayerId,
     stack_id: &mut u32,
-) -> Option<Command> {
+) -> Command {
     let id = *stack_id;
     *stack_id += 1;
+    Command::PushStack {
+        item: StackItem {
+            id,
+            source: Some(source),
+            controller,
+            effect: configured_effect(source, effect_kind, params, controller),
+        },
+    }
+}
 
-    // Check if this is a scripted effect (indicated by "script:" prefix)
-    if effect_kind.starts_with("script:") {
-        let script_name = effect_kind.strip_prefix("script:").unwrap_or(effect_kind);
-        
-        // Validate script name is not empty
-        if script_name.is_empty() {
-            return None;
-        }
-        
-        return Some(Command::PushStack {
-            item: StackItem {
-                id,
-                source: Some(source),
-                controller,
-                effect: EffectRef::Scripted(script_name.to_string()),
-            },
-        });
+fn configured_effect(
+    source: CardId,
+    effect_kind: &str,
+    params: &HashMap<String, String>,
+    controller: crate::ids::PlayerId,
+) -> EffectRef {
+    if let Some(script_name) = effect_kind.strip_prefix("script:") {
+        return EffectRef::Scripted(script_name.to_owned());
     }
 
-    match effect_kind {
+    let effect = match effect_kind {
         "damage" => {
-            let amount = params.get("amount")
+            let amount = params
+                .get("amount")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(1);
-            
-            let effect_str = Box::leak(format!("damage_{}", amount).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            if params
+                .get("target")
+                .is_some_and(|target| target == "any_player")
+            {
+                return EffectRef::TargetedDamage { amount };
+            }
+            format!("damage_{}", amount)
         }
         "draw" => {
-            let amount = params.get("amount")
+            let amount = params
+                .get("amount")
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(1);
-            
-            let effect_str = Box::leak(format!("draw_{}", amount).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("draw_{}", amount)
         }
         "gain_life" => {
-            let amount = params.get("amount")
+            let amount = params
+                .get("amount")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(1);
-            
-            let effect_str = Box::leak(format!("gain_life_{}", amount).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("gain_life_{}", amount)
         }
         "pump" => {
-            let power = params.get("power")
+            let power = params
+                .get("power")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(1);
-            let toughness = params.get("toughness")
+            let toughness = params
+                .get("toughness")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(1);
-            
-            let effect_str = Box::leak(format!("pump_{}_{}", power, toughness).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("pump_{}_{}", power, toughness)
         }
         "lose_life" => {
-            let amount = params.get("amount")
+            let amount = params
+                .get("amount")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(1);
-            let player = params.get("player")
+            let player = params
+                .get("player")
                 .and_then(|s| s.parse::<u8>().ok())
                 .unwrap_or(controller.0);
-            
-            let effect_str = Box::leak(format!("lose_life_{}_player_{}", amount, player).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("lose_life_{}_player_{}", amount, player)
         }
         "set_life" => {
-            let amount = params.get("amount")
+            let amount = params
+                .get("amount")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(20);
-            let player = params.get("player")
+            let player = params
+                .get("player")
                 .and_then(|s| s.parse::<u8>().ok())
                 .unwrap_or(controller.0);
-            
-            let effect_str = Box::leak(format!("set_life_{}_player_{}", amount, player).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("set_life_{}_player_{}", amount, player)
         }
         "set_stats" => {
-            let power = params.get("power")
+            let power = params
+                .get("power")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(0);
-            let toughness = params.get("toughness")
+            let toughness = params
+                .get("toughness")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(0);
-            let card = params.get("card")
+            let card = params
+                .get("card")
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(source.0);
-            
-            let effect_str = Box::leak(format!("set_stats_{}_{}_{}", card, power, toughness).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("set_stats_{}_{}_{}", card, power, toughness)
         }
         "grant_keyword" => {
-            let keyword = params.get("keyword")
-                .map(|s| s.as_str())
-                .unwrap_or("");
-            let card = params.get("card")
+            let keyword = params.get("keyword").map(|s| s.as_str()).unwrap_or("");
+            let card = params
+                .get("card")
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(source.0);
-            
-            if keyword.is_empty() {
-                return None;
-            }
-            
-            let effect_str = Box::leak(format!("grant_keyword_{}_{}", card, keyword).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("grant_keyword_{}_{}", card, keyword)
         }
         "remove_keyword" => {
-            let keyword = params.get("keyword")
-                .map(|s| s.as_str())
-                .unwrap_or("");
-            let card = params.get("card")
+            let keyword = params.get("keyword").map(|s| s.as_str()).unwrap_or("");
+            let card = params
+                .get("card")
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(source.0);
-            
-            if keyword.is_empty() {
-                return None;
-            }
-            
-            let effect_str = Box::leak(format!("remove_keyword_{}_{}", card, keyword).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("remove_keyword_{}_{}", card, keyword)
         }
         "gain_resource" => {
-            let resource = params.get("resource")
-                .map(|s| s.as_str())
-                .unwrap_or("mana");
-            let amount = params.get("amount")
+            let resource = params.get("resource").map(|s| s.as_str()).unwrap_or("mana");
+            let amount = params
+                .get("amount")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(1);
-            let player = params.get("player")
+            let player = params
+                .get("player")
                 .and_then(|s| s.parse::<u8>().ok())
                 .unwrap_or(controller.0);
-            
-            let effect_str = Box::leak(format!("gain_resource_{}_{}_{}", player, resource, amount).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("gain_resource_{}_{}_{}", player, resource, amount)
         }
         "spend_resource" => {
-            let resource = params.get("resource")
-                .map(|s| s.as_str())
-                .unwrap_or("mana");
-            let amount = params.get("amount")
+            let resource = params.get("resource").map(|s| s.as_str()).unwrap_or("mana");
+            let amount = params
+                .get("amount")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(1);
-            let player = params.get("player")
+            let player = params
+                .get("player")
                 .and_then(|s| s.parse::<u8>().ok())
                 .unwrap_or(controller.0);
-            
-            let effect_str = Box::leak(format!("spend_resource_{}_{}_{}", player, resource, amount).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("spend_resource_{}_{}_{}", player, resource, amount)
         }
         "set_resource" => {
-            let resource = params.get("resource")
-                .map(|s| s.as_str())
-                .unwrap_or("mana");
-            let amount = params.get("amount")
+            let resource = params.get("resource").map(|s| s.as_str()).unwrap_or("mana");
+            let amount = params
+                .get("amount")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(0);
-            let player = params.get("player")
+            let player = params
+                .get("player")
                 .and_then(|s| s.parse::<u8>().ok())
                 .unwrap_or(controller.0);
-            
-            let effect_str = Box::leak(format!("set_resource_{}_{}_{}", player, resource, amount).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("set_resource_{}_{}_{}", player, resource, amount)
         }
         "add_counter" => {
-            let counter_type = params.get("counter_type")
+            let counter_type = params
+                .get("counter_type")
                 .map(|s| s.as_str())
                 .unwrap_or("+1/+1");
-            let amount = params.get("amount")
+            let amount = params
+                .get("amount")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(1);
-            let card = params.get("card")
+            let card = params
+                .get("card")
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(source.0);
-            
-            let effect_str = Box::leak(format!("add_counter_{}_{}_{}", card, counter_type, amount).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("add_counter_{}_{}_{}", card, counter_type, amount)
         }
         "remove_counter" => {
-            let counter_type = params.get("counter_type")
+            let counter_type = params
+                .get("counter_type")
                 .map(|s| s.as_str())
                 .unwrap_or("+1/+1");
-            let amount = params.get("amount")
+            let amount = params
+                .get("amount")
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(1);
-            let card = params.get("card")
+            let card = params
+                .get("card")
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(source.0);
-            
-            let effect_str = Box::leak(format!("remove_counter_{}_{}_{}", card, counter_type, amount).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("remove_counter_{}_{}_{}", card, counter_type, amount)
         }
         "create_token" => {
-            let token_type = params.get("token_type")
+            let token_type = params
+                .get("token_type")
                 .map(|s| s.as_str())
                 .unwrap_or("1/1_soldier");
-            let zone = params.get("zone")
-                .map(|s| s.as_str())
-                .unwrap_or("field");
-            let player = params.get("player")
+            let zone = params.get("zone").map(|s| s.as_str()).unwrap_or("field");
+            let player = params
+                .get("player")
                 .and_then(|s| s.parse::<u8>().ok())
                 .unwrap_or(controller.0);
-            
-            let effect_str = Box::leak(format!("create_token_{}_{}_{}", player, token_type, zone).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+
+            format!("create_token_{}_{}_{}", player, token_type, zone)
         }
         "move_card" => {
-            let card = params.get("card")
+            let card = params
+                .get("card")
                 .and_then(|s| s.parse::<u32>().ok())
                 .unwrap_or(source.0);
-            let from_zone = params.get("from_zone")
+            let from_zone = params
+                .get("from_zone")
                 .map(|s| s.as_str())
                 .unwrap_or("hand");
-            let to_zone = params.get("to_zone")
-                .map(|s| s.as_str())
-                .unwrap_or("field");
-            
-            let effect_str = Box::leak(format!("move_card_{}_{}_{}", card, from_zone, to_zone).into_boxed_str());
-            
-            Some(Command::PushStack {
-                item: StackItem {
-                    id,
-                    source: Some(source),
-                    controller,
-                    effect: EffectRef::Builtin(effect_str),
-                },
-            })
+            let to_zone = params.get("to_zone").map(|s| s.as_str()).unwrap_or("field");
+
+            format!("move_card_{}_{}_{}", card, from_zone, to_zone)
         }
-        _ => {
-            // Unknown effect type - skip
-            None
-        }
-    }
+        _ => effect_kind.to_owned(),
+    };
+    EffectRef::ConfiguredBuiltin(effect)
 }
 
 /// Check if a card has a specific keyword

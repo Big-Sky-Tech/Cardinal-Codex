@@ -20,6 +20,8 @@ pub fn execute_effect(
 ) -> Result<Vec<Command>, CardinalError> {
     match effect {
         EffectRef::Builtin(effect_str) => execute_builtin_effect(effect_str, controller),
+        EffectRef::ConfiguredBuiltin(effect_str) => execute_builtin_effect(effect_str, controller),
+        EffectRef::TargetedDamage { .. } => Err(CardinalError("Damage requires a player target".into())),
         EffectRef::Scripted(script_name) => {
             if let Some(engine) = scripting {
                 execute_scripted_effect(script_name, source, controller, engine)
@@ -92,9 +94,10 @@ fn execute_scripted_effect(
                 validate_u8_range(player, "player", script_name)?;
                 validate_positive(count, "count", script_name)?;
                 
-                // Draw cards: move from deck to hand
-                // For now, we don't have deck/hand tracking, so this is a placeholder
-                // In a full implementation, this would generate MoveCard commands
+                commands.push(Command::DrawCards {
+                    player: PlayerId(player as u8),
+                    count: count as u32,
+                });
             }
             "gain_life" => {
                 let player = extract_i32(&map, "player", script_name)?;
@@ -135,25 +138,10 @@ fn execute_scripted_effect(
                     amount,
                 });
             }
-            "mill" => {
-                let player = extract_i32(&map, "player", script_name)?;
-                let count = extract_i32(&map, "count", script_name)?;
-                
-                validate_non_negative(player, "player", script_name)?;
-                validate_non_negative(count, "count", script_name)?;
-                validate_u8_range(player, "player", script_name)?;
-                
-                // TODO: Implement milling (deck to graveyard)
-            }
-            "discard" => {
-                let player = extract_i32(&map, "player", script_name)?;
-                let count = extract_i32(&map, "count", script_name)?;
-                
-                validate_non_negative(player, "player", script_name)?;
-                validate_non_negative(count, "count", script_name)?;
-                validate_u8_range(player, "player", script_name)?;
-                
-                // TODO: Implement discarding (hand to graveyard)
+            "mill" | "discard" => {
+                return Err(CardinalError(format!(
+                    "Script '{script_name}' uses unsupported effect '{effect_type}'",
+                )));
             }
             "move_card" => {
                 let card = extract_i32(&map, "card", script_name)?;
@@ -468,9 +456,7 @@ fn execute_builtin_effect(effect_str: &str, controller: PlayerId) -> Result<Vec<
             )));
         }
         
-        // TODO: Implement card drawing
-        // For now, return empty (no MoveCard commands yet)
-        Ok(vec![])
+        Ok(vec![Command::DrawCards { player: controller, count }])
     } else if effect_str.starts_with("gain_life_") {
         let amount = effect_str.strip_prefix("gain_life_")
             .and_then(|s| s.parse::<i32>().ok())
@@ -632,6 +618,7 @@ fn execute_builtin_effect(effect_str: &str, controller: PlayerId) -> Result<Vec<
             .and_then(|s| s.parse::<u32>().ok())
             .ok_or_else(|| CardinalError(format!("Invalid card id in: {}", effect_str)))?;
         let keyword = parts.get(1)
+            .filter(|keyword| !keyword.is_empty())
             .ok_or_else(|| CardinalError(format!("Missing keyword in: {}", effect_str)))?
             .to_string();
         
@@ -650,6 +637,7 @@ fn execute_builtin_effect(effect_str: &str, controller: PlayerId) -> Result<Vec<
             .and_then(|s| s.parse::<u32>().ok())
             .ok_or_else(|| CardinalError(format!("Invalid card id in: {}", effect_str)))?;
         let keyword = parts.get(1)
+            .filter(|keyword| !keyword.is_empty())
             .ok_or_else(|| CardinalError(format!("Missing keyword in: {}", effect_str)))?
             .to_string();
         
@@ -885,6 +873,7 @@ mod tests {
             stack: vec![],
             pending_choice: None,
             ended: None,
+            card_definitions: HashMap::new(),
             card_instances: HashMap::new(),
         }
     }
@@ -943,9 +932,8 @@ mod tests {
         let result = execute_effect(&effect, None, controller, &state, None);
         assert!(result.is_ok());
         
-        // Draw not yet implemented, should return empty
         let commands = result.unwrap();
-        assert_eq!(commands.len(), 0);
+        assert!(matches!(commands.as_slice(), [Command::DrawCards { player: PlayerId(0), count: 1 }]));
     }
     
     #[test]

@@ -1,26 +1,53 @@
-use crate::state::gamestate::{GameState, CardInstanceData};
+use crate::ids::{CardId, PlayerId};
 use crate::model::command::Command;
 use crate::model::event::Event;
-use crate::ids::{CardId, ZoneId};
+use crate::state::gamestate::{CardInstanceData, GameState};
 use std::collections::HashMap;
 
 /// Apply a batch of commands to the `GameState` and return emitted events.
 /// Each command mutates the state and produces one or more events.
 pub fn commit_commands(state: &mut GameState, commands: &[Command]) -> Vec<Event> {
+    commit_with_hand_limit(state, commands, usize::MAX)
+}
+
+pub(super) fn commit_with_hand_limit(
+    state: &mut GameState,
+    commands: &[Command],
+    max_hand_size: usize,
+) -> Vec<Event> {
     let mut events = Vec::new();
 
     for cmd in commands {
         match cmd {
             Command::MoveCard { card, from, to } => {
-                // Remove card from source zone
-                if let Some(zone) = state.zones.iter_mut().find(|z| z.id == *from) {
-                    zone.cards.retain(|c| c != card);
-                }
-                // Add card to destination zone
-                if let Some(zone) = state.zones.iter_mut().find(|z| z.id == *to) {
-                    zone.cards.push(*card);
-                }
-                events.push(Event::CardMoved { card: *card, from: from.clone(), to: to.clone() });
+                let source = state
+                    .zones
+                    .iter()
+                    .enumerate()
+                    .find(|(_, zone)| zone.id == *from)
+                    .and_then(|(index, zone)| {
+                        zone.cards
+                            .iter()
+                            .position(|id| id == card)
+                            .map(|position| (index, position))
+                    });
+                let destination = state.zones.iter().position(|zone| zone.id == *to);
+                let (Some((source, position)), Some(destination)) = (source, destination) else {
+                    events.push(Event::CommandFailed {
+                        reason: format!("Cannot move card {card:?} from {} to {}", from.0, to.0),
+                    });
+                    continue;
+                };
+                state.zones[source].cards.remove(position);
+                state.zones[destination].cards.push(*card);
+                events.push(Event::CardMoved {
+                    card: *card,
+                    from: from.clone(),
+                    to: to.clone(),
+                });
+            }
+            Command::DrawCards { player, count } => {
+                draw_cards(state, *player, *count, max_hand_size, &mut events);
             }
             Command::ChangeLife { player, delta } => {
                 if let Some(p) = state.players.iter_mut().find(|pl| pl.id == *player) {
@@ -40,22 +67,18 @@ pub fn commit_commands(state: &mut GameState, commands: &[Command]) -> Vec<Event
                 events.push(Event::StackPushed { item_id: stack_id });
             }
             Command::RequestChoice { player, choice } => {
-                state.pending_choice = Some(choice.clone());
-                events.push(Event::ChoiceRequested { choice_id: choice.id, player: *player });
+                let mut choice = choice.clone();
+                choice.player = *player;
+                events.push(Event::ChoiceRequested {
+                    choice_id: choice.id,
+                    player: *player,
+                });
+                state.pending_choice = Some(choice);
             }
-            Command::ShuffleZone { zone: _ } => {
-                // NOTE: ShuffleZone is intentionally left unimplemented here.
-                // A correct implementation must:
-                //   - Use the engine-owned RNG to deterministically reorder the cards
-                //     in the target zone within `GameState`, and
-                //   - Emit a corresponding `ZoneShuffled` event that accurately
-                //     reflects the state change.
-                //
-                // Emitting `ZoneShuffled` without changing `GameState` would violate
-                // the engine's design principles (state is authoritative; events
-                // must describe real state changes). Until proper shuffling is wired
-                // up, this command must not be used in live rules/effects.
-                todo!("Command::ShuffleZone is not yet implemented: it must update GameState and use the engine RNG to shuffle the zone");
+            Command::ShuffleZone { zone } => {
+                events.push(Event::CommandFailed {
+                    reason: format!("Shuffling zone '{}' during play is unsupported", zone.0),
+                });
             }
             Command::ModifyStats { card, power, toughness } => {
                 let instance = state.card_instances.entry(*card).or_insert_with(|| CardInstanceData {
@@ -189,4 +212,37 @@ pub fn commit_commands(state: &mut GameState, commands: &[Command]) -> Vec<Event
     events
 }
 
-// Event handling logic
+fn draw_cards(
+    state: &mut GameState,
+    player: PlayerId,
+    count: u32,
+    max_hand_size: usize,
+    events: &mut Vec<Event>,
+) {
+    let Some(deck) = state.player_zone_index(player, "deck") else {
+        events.push(Event::CommandFailed {
+            reason: format!("Player {} has no deck zone", player.0),
+        });
+        return;
+    };
+    let Some(hand) = state.player_zone_index(player, "hand") else {
+        events.push(Event::CommandFailed {
+            reason: format!("Player {} has no hand zone", player.0),
+        });
+        return;
+    };
+    let requested = (count as usize).min(max_hand_size.saturating_sub(state.zones[hand].cards.len()));
+    let available = requested.min(state.zones[deck].cards.len());
+    let from = state.zones[deck].id.clone();
+    let to = state.zones[hand].id.clone();
+    let cards: Vec<_> = state.zones[deck].cards.drain(..available).collect();
+    events.extend(cards.iter().map(|&card| Event::CardMoved {
+        card,
+        from: from.clone(),
+        to: to.clone(),
+    }));
+    state.zones[hand].cards.extend(cards);
+    if available < requested {
+        events.push(Event::DrawFromEmptyDeck { player });
+    }
+}

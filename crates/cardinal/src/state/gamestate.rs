@@ -11,6 +11,9 @@ pub struct GameState {
     pub stack: Vec<StackItem>,
     pub pending_choice: Option<PendingChoice>,
     pub ended: Option<GameEnd>,
+    /// Maps copies in authored decks to their keys in the definition registry.
+    /// Legacy games can still use a definition key directly as a card ID.
+    pub card_definitions: HashMap<CardId, u32>,
     /// Card instance data (stats, counters, keywords)
     pub card_instances: HashMap<CardId, CardInstanceData>,
 }
@@ -60,6 +63,21 @@ pub struct CardInstanceData {
 }
 
 impl GameState {
+    pub(crate) fn definition_key(&self, card: CardId) -> u32 {
+        self.card_definitions.get(&card).copied().unwrap_or(card.0)
+    }
+
+    pub fn player_zone(&self, player: PlayerId, name: &str) -> Option<&ZoneState> {
+        self.player_zone_index(player, name).map(|index| &self.zones[index])
+    }
+
+    pub(crate) fn player_zone_index(&self, player: PlayerId, name: &str) -> Option<usize> {
+        self.zones.iter().position(|zone| {
+            zone.owner == Some(player)
+                && zone.id.0.rsplit_once('@').is_some_and(|(base, _)| base == name)
+        })
+    }
+
     /// Build an initial `GameState` from a `Ruleset`. This is intentionally conservative
     /// and does not shuffle or populate decks; it just creates players, zones, and a starting turn.
     pub fn from_ruleset(rules: &Ruleset) -> Self {
@@ -115,6 +133,7 @@ impl GameState {
             stack: Vec::new(),
             pending_choice: None,
             ended: None,
+            card_definitions: HashMap::new(),
             card_instances: HashMap::new(),
         }
     }

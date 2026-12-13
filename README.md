@@ -14,7 +14,7 @@ A **headless, deterministic game engine** for trading card games (TCGs). Define 
 
 ✅ **Fully Deterministic** — Same seed + actions = identical outcome  
 ✅ **Data-Driven Rules** — Define cards in TOML (no code changes)  
-✅ **14 Builtin Effects** — Create cards without scripting (draw partially implemented)  
+✅ **Builtin Effects** — Create cards without scripting\
 ✅ **Hybrid Card System** — TOML builtins + Rhai scripts for flexibility  
 ✅ **Headless** — Embed in any interface (web, mobile, terminal, AI)  
 ✅ **Event-Based** — Complete game log for replays and debugging  
@@ -27,11 +27,14 @@ A **headless, deterministic game engine** for trading card games (TCGs). Define 
 ### Try the Example Game
 
 ```bash
-# Run the minimal example game
+# Watch the seeded example match
 cargo run --bin test-game
+
+# Play both sides in the terminal
+cargo run --bin test-game -- --play
 ```
 
-The [test-game](test-game/) folder contains a complete minimal example showing how to build a game with Cardinal. It's fully functional and ready to copy and customize!
+The [test-game](test-game/) folder contains a complete minimal example showing how to build a game with Cardinal. The demo plays a seeded match through a win. The workspace test suite replays its actions and checks the resulting events.
 
 ### Play the Game
 
@@ -245,9 +248,9 @@ Use Rhai scripts for unique mechanics. See [SCRIPTING_GUIDE.md](SCRIPTING_GUIDE.
 
 ### Available Builtin Effects
 
-Cardinal supports **14 builtin effect types** (1 partially implemented):
+Cardinal supports the following built-in effects:
 - Life & Damage: `damage`, `gain_life`, `lose_life`, `set_life`
-- Card Draw: `draw` (⚠️ not yet fully implemented), `move_card`
+- Card Draw: `draw`, `move_card`
 - Creature Stats: `set_stats`
 - Keywords: `grant_keyword`, `remove_keyword`
 - Resources: `gain_resource`, `spend_resource`, `set_resource`

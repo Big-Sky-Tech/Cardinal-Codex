@@ -1,6 +1,6 @@
 use crate::ids::{CardId, PlayerId, ZoneId};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     PassPriority,
     Concede,
@@ -18,7 +18,7 @@ pub enum Action {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetRef {
     Player(PlayerId),
     Card(CardId),

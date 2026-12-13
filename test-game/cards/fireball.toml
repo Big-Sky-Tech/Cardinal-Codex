@@ -1,8 +1,7 @@
 id = "fireball"
 name = "Fireball"
 card_type = "Spell"
-cost = "2"
-description = "Deal 3 damage to any target"
+description = "Deal 3 damage to a player"
 
 [stats]
 power = "0"
@@ -14,3 +13,4 @@ effect = "damage"
 
 [abilities.params]
 amount = "3"
+target = "any_player"

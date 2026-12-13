@@ -149,7 +149,7 @@ impl GameDisplay {
                 for (idx, card_id) in zone.cards.iter().enumerate() {
                     if hide_cards {
                         output.push_str(&format!("  [{}] Mystery Card\n", idx + 1));
-                    } else if let Some(card_def) = cards.get(&card_id.0) {
+                    } else if let Some(card_def) = cards.get(&state.definition_key(*card_id)) {
                         let card_str = format!("[{}] {} ({})", idx + 1, card_def.name, card_def.card_type);
                         output.push_str(&format!("  {}\n", card_str.yellow()));
                     } else {
@@ -181,7 +181,7 @@ impl GameDisplay {
                 output.push_str("  (empty)\n");
             } else {
                 for (idx, card_id) in hand.cards.iter().enumerate() {
-                    if let Some(card_def) = cards.get(&card_id.0) {
+                    if let Some(card_def) = cards.get(&state.definition_key(*card_id)) {
                         let cost_str = card_def.cost.as_deref().unwrap_or("—");
                         let card_str = format!(
                             "[{}] {} ({}) [{}]",
@@ -212,6 +212,10 @@ impl GameDisplay {
                 
                 let effect_str = match &item.effect {
                     crate::model::command::EffectRef::Builtin(name) => name.to_string(),
+                    crate::model::command::EffectRef::ConfiguredBuiltin(name) => name.clone(),
+                    crate::model::command::EffectRef::TargetedDamage { amount } => {
+                        format!("Deal {amount} damage to a player")
+                    }
                     crate::model::command::EffectRef::Scripted(name) => name.clone(),
                 };
                 

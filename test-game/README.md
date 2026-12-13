@@ -6,7 +6,7 @@ This is a fully functional, minimal example game built using the Cardinal engine
 
 This test game includes:
 
-- ✅ **Game binary** - A runnable executable that initializes the Cardinal engine
+- ✅ **Game binary** - A runnable executable with an automatic match and local two-player mode
 - ✅ **Rules definition** - Complete game rules in `rules.toml`
 - ✅ **Card definitions** - Example cards demonstrating different types
 - ✅ **Project structure** - Shows how to organize a Cardinal-based game
@@ -30,11 +30,17 @@ From the repository root:
 cargo run --bin test-game
 ```
 
-You should see output showing:
-- Game initialization
-- Rules and cards loaded
-- Current game state (turn, phase, player info)
-- Next steps for making it interactive
+The default mode runs a complete match with seed 42. Use `--seed` to choose a different deck order and starting player.
+
+```bash
+cargo run --bin test-game -- --seed 123
+```
+
+To play both sides in the terminal, select an action number for the current player or enter `q` to quit.
+
+```bash
+cargo run --bin test-game -- --play
+```
 
 ## Project Structure
 
@@ -74,9 +80,9 @@ Individual card files demonstrating:
 A minimal program that:
 1. Loads game configuration
 2. Creates initial game state
-3. Populates test decks
-4. Initializes the game engine
-5. Displays the current state
+3. Starts the match with decks built from authored card IDs
+4. Uses legal actions to play cards, pass priority, and choose targets
+5. Displays game events through the end of the match
 
 ## Customizing This Game
 
@@ -104,17 +110,6 @@ Edit `rules.toml` to change:
 - Zone definitions
 - Game constants
 
-### Make It Interactive
-
-The current implementation shows the initialized state. To make it playable:
-
-1. **Add a game loop** - Process player input continuously
-2. **Handle actions** - Implement handlers for playing cards, passing turns
-3. **Process events** - Display what happens when actions are taken
-4. **Add UI** - Create a display system (terminal, GUI, web)
-
-See `crates/cardinal-cli/src/main.rs` for a complete interactive example.
-
 ## Using This as a Template
 
 To create your own game based on this template:
@@ -135,7 +130,7 @@ To create your own game based on this template:
 
 4. **Create your cards**
    - Add card definitions in `cards/`
-   - Or define them inline in `rules.toml`
+   - Add their IDs to the deck in `src/main.rs`
 
 5. **Build your game logic**
    - Extend `src/main.rs` with your game loop
@@ -148,10 +143,8 @@ To create your own game based on this template:
 
 ```rust
 let rules = cardinal::load_game_config(rules_path, None)?;
-let initial_state = GameState::from_ruleset(&rules);
-// Populate player decks and other zones on `initial_state` here; see src/main.rs for a full example.
-let state = cardinal::initialize_game(initial_state, &rules, seed);
-let engine = GameEngine::new(rules, seed, state);
+let mut engine = GameEngine::from_ruleset(rules, seed);
+engine.start_game(&[player_deck, opponent_deck])?;
 ```
 
 ### Game State Structure
@@ -163,10 +156,7 @@ let engine = GameEngine::new(rules, seed, state);
 
 ### Determinism
 
-The game uses a fixed seed (42) so the same sequence of actions will always produce the same result. This enables:
-- Perfect replays
-- Testing and debugging
-- Network synchronization
+The example defaults to seed 42. The same seed and sequence of actions produce the same events and winner. The workspace test suite plays and replays the match. Run the example tests alone with `cargo test -p test-game`.
 
 ## Next Steps
 

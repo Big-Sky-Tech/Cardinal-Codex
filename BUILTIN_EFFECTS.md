@@ -32,12 +32,14 @@ Deal damage to a player (reduces their life).
 
 **Parameters:**
 - `amount` (required): The amount of damage to deal
+- `target = "any_player"`: Ask the caster to choose a player. Omit to apply damage to the caster.
 
 **Example:**
 ```toml
 effect = "damage"
 [params]
 amount = "3"
+target = "any_player"
 ```
 
 #### `gain_life`
@@ -88,7 +90,8 @@ player = "0"
 #### `draw`
 Draw cards from the deck.
 
-**Status:** ⚠️ Not yet fully implemented (currently returns empty commands)
+Cards move from the deck to the hand up to the hand limit. Rulesets that declare
+`draw_from_empty_deck` end the game when that condition is met.
 
 **Parameters:**
 - `amount` (required): The number of cards to draw
